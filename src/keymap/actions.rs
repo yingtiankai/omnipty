@@ -43,7 +43,6 @@ omnipty_actions! {
     NewTab            => "tab::new",      "New Tab",      "Tab", [], Root;
     SelectNextTab     => "tab::next",     "Next Tab",     "Tab", [], Root;
     SelectPreviousTab => "tab::previous", "Previous Tab", "Tab", ["prev"], Root;
-    RenameTab         => "tab::rename",   "Rename Tab",   "Tab", ["title"], Root;
     ReopenClosedTab   => "tab::reopen",   "Reopen Closed Tab", "Tab", ["restore", "undo close"], Root;
     MoveTabLeft       => "tab::move_left",  "Move Tab Left",  "Tab", ["reorder"], Root;
     MoveTabRight      => "tab::move_right", "Move Tab Right", "Tab", ["reorder"], Root;

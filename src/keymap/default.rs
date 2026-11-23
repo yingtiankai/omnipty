@@ -63,7 +63,6 @@ pub static SHARED: &[DefaultBinding] = &[
     b("ctrl-w o", "pane::only", Root),
     b("ctrl-w x", "pane::swap", Root),
     b("ctrl-w [", "terminal::copy_mode", Root),
-    b("ctrl-w ,", "tab::rename", Root),
     // "run": what this pane runs when its workspace is restored.
     b("ctrl-w r", "pane::set_startup_command", Root),
     // Resizing, vim/tmux-style. Shifted punctuation arrives as the shifted

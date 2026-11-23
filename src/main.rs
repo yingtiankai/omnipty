@@ -62,7 +62,6 @@ pub(crate) fn menus() -> Vec<Menu> {
                 MenuItem::action("New Workspace", NewWorkspace),
                 MenuItem::action("New Window", NewWindow),
                 MenuItem::separator(),
-                MenuItem::action("Rename Tab…", RenameTab),
                 MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
                 MenuItem::action("Set Startup Command…", SetStartupCommand),
                 MenuItem::separator(),

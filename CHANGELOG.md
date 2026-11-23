@@ -45,7 +45,9 @@ write for users: what changed and why it matters, not which files moved.
   clicks and scrolling stay local while copying instead of reaching the program.
   Alternate screens still have no terminal scrollback beyond their current grid.
 - Automatic tab titles prefer a program's OSC title, then its foreground
-  process name (including shells). Manually renamed tabs still take precedence.
+  process name (including shells).
+- Removed manual tab renaming, including double-click, the menu and palette
+  action, and the `ctrl-w ,` shortcut. Previously saved titles are preserved.
 - Workspace labels now follow the active tab's focused pane directory, for
   example `1 - omnipty`. Numbers follow the workspace list order. Stored names
   and layouts are preserved, but workspace naming prompts have been removed.
@@ -54,6 +56,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ### Fixed
 
+- Increasing, decreasing, or resetting the font size now affects only the
+  active terminal pane, leaving other splits, tabs, and workspaces unchanged.
 - `?` (Shift+/) now opens upward/backward search in vi mode even when the
   macOS input source supplies full-width punctuation or no text character.
   `/` still searches downward; `n` repeats the chosen direction and `N`

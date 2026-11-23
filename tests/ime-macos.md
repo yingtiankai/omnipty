@@ -18,7 +18,7 @@ unit tests do not exercise AppKit or the system candidate window.
 - Type `阿里云` and mixed ASCII/Chinese, then move the cursor left and right.
   Text must stay aligned with the cell grid, with no growing gap before the
   cursor and no displaced duplicate character under a block cursor.
-- Enter Chinese in tab names, file create/rename/move prompts,
+- Enter Chinese in file create/rename/move prompts,
   startup commands, the command palette, file finder, navigator, command
   history, and file-tree filtering. Confirm searches/filters refresh.
 - In terminal search and copy-mode `/` or `?` search, compose a Chinese word
@@ -47,7 +47,8 @@ unit tests do not exercise AppKit or the system candidate window.
   The tab and its drag preview should show `中文项目`, even with a foreground
   program running. OSC 0 and ST-terminated titles should work too. An empty
   title (`printf '\033]2;\007'`) should fall back to the process name, including
-  `zsh` at a prompt. A manually renamed tab should keep its name until cleared.
+  `zsh` at a prompt. Previously saved custom titles and preview titles still
+  take precedence.
 - In the first workspace, `cd ~/Desktop/omnipty`: its label should be
   `1 - omnipty`. Change directories, switch tabs, and focus a different split;
   the directory must follow that workspace's active tab's focused pane.
@@ -66,8 +67,10 @@ unit tests do not exercise AppKit or the system candidate window.
   status dot, including while commands run/fail or background output arrives.
   `tabs.show_numbers = true` and `false` must both load without restoring numbers.
   Check numbered shortcuts (`cmd-1` through `cmd-9`), Ctrl+Tab, dragging,
-  double-click rename, close buttons, and the add button. Workspace numbers,
-  command history, failure flashes, and desktop notifications should be unchanged.
+  close buttons, and the add button. Workspace numbers, command history,
+  failure flashes, and desktop notifications should be unchanged.
+- Double-clicking a tab should only select it. The File menu and command
+  palette must not offer tab rename, and `ctrl-w ,` must not open a prompt.
 
 ## Drawer, command markers, and updates
 

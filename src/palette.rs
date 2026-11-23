@@ -326,6 +326,7 @@ mod tests {
 
     #[test]
     fn removed_actions_are_not_offered() {
+        assert!(registry::by_id("tab::rename").is_none());
         assert!(top("rename workspace").is_empty());
         assert!(registry::by_id("workspace::rename").is_none());
         assert!(registry::by_id("app::toggle_status_bar").is_none());

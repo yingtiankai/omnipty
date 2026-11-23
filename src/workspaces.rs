@@ -39,8 +39,7 @@ pub struct SavedTab {
     pub layout: Node<SavedPane>,
     /// Index into `layout.leaves()` of the focused pane.
     pub active: usize,
-    /// A user-set tab name, overriding the automatic title. Absent in
-    /// files written before v0.4.
+    /// An app-supplied preview title or a legacy custom title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }

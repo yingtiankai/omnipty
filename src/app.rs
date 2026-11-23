@@ -42,7 +42,7 @@ struct TabState {
     zoomed: Option<PaneId>,
     /// Keystrokes and pastes go to every pane in the tab.
     broadcast: bool,
-    /// A user-set name, overriding the automatic title.
+    /// An app-supplied preview title or a legacy custom title.
     title: Option<String>,
     /// The pane that had focus when this tab was opened on top of it (a
     /// markdown preview, What's New). Closing the tab goes back to it
@@ -338,15 +338,8 @@ struct PromptState {
     title: String,
     hint: &'static str,
     buffer: LineEdit,
-    action: PromptAction,
+    prompt: TreePrompt,
     return_focus: FocusTarget,
-}
-
-/// What a prompt's text is for. Indices are into the active workspace's
-/// tabs, or the workspace list.
-enum PromptAction {
-    Tree(TreePrompt),
-    TabRename(usize),
 }
 
 /// A yes/no question before something destructive.
@@ -2158,8 +2151,14 @@ impl OmniPTY {
                 hint,
                 initial,
             } => {
-                let action = PromptAction::Tree(prompt.clone());
-                self.open_prompt(title.clone(), hint, initial.clone(), action, window, cx);
+                self.open_prompt(
+                    title.clone(),
+                    hint,
+                    initial.clone(),
+                    prompt.clone(),
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -2881,22 +2880,7 @@ impl OmniPTY {
             .child(footer)
     }
 
-    // --- Tab rename and confirmations ---
-
-    fn open_tab_rename(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.ws().tabs.get(tab) else {
-            return;
-        };
-        let buffer = LineEdit::new(t.title.clone().unwrap_or_default());
-        self.open_prompt(
-            "Rename tab".into(),
-            "empty name restores the automatic title",
-            buffer,
-            PromptAction::TabRename(tab),
-            window,
-            cx,
-        );
-    }
+    // --- File prompts and confirmations ---
 
     /// The prompt modal: one line of text, titled with what it's for.
     fn open_prompt(
@@ -2904,7 +2888,7 @@ impl OmniPTY {
         title: String,
         hint: &'static str,
         buffer: LineEdit,
-        action: PromptAction,
+        prompt: TreePrompt,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2914,15 +2898,14 @@ impl OmniPTY {
             title,
             hint,
             buffer,
-            action,
+            prompt,
             return_focus,
         }));
         window.focus(&self.picker_focus);
         cx.notify();
     }
 
-    /// Hand the text to whatever asked for it. Only a tab's name may be
-    /// empty: that goes back to the automatic title.
+    /// Pass a nonempty answer back to the file tree.
     fn prompt_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.overlay, Some(Overlay::Prompt(_))) {
             return;
@@ -2932,18 +2915,9 @@ impl OmniPTY {
         };
         self.restore_focus(p.return_focus, window, cx);
         let text = p.buffer.text.trim().to_string();
-        match p.action {
-            PromptAction::TabRename(tab) => {
-                if let Some(t) = self.ws_mut().tabs.get_mut(tab) {
-                    t.title = (!text.is_empty()).then_some(text);
-                }
-                self.save_workspaces(cx);
-            }
-            _ if text.is_empty() => {}
-            PromptAction::Tree(prompt) => {
-                self.tree
-                    .update(cx, |tree, cx| tree.apply_prompt(prompt, text, cx));
-            }
+        if !text.is_empty() {
+            self.tree
+                .update(cx, |tree, cx| tree.apply_prompt(p.prompt, text, cx));
         }
         cx.notify();
     }
@@ -4855,7 +4829,7 @@ impl OmniPTY {
 
     // --- Tabs ---
 
-    /// A user-set name wins; then OSC title; then the foreground program.
+    /// An explicit title wins; then OSC title; then the foreground program.
     fn tab_title(&self, tab: &TabState, cx: &Context<Self>) -> String {
         if let Some(title) = &tab.title {
             return title.clone();
@@ -5125,15 +5099,10 @@ impl OmniPTY {
                     .cursor_pointer()
                     .when(is_active, |d| d.bg(active_bg).text_color(theme.foreground))
                     .when(!is_active, |d| d.bg(bar_bg).text_color(dim))
-                    // Double-click renames; a single click selects.
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            if ev.click_count >= 2 {
-                                this.open_tab_rename(ix, window, cx);
-                            } else {
-                                this.select_tab(ix, window, cx);
-                            }
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.select_tab(ix, window, cx);
                         }),
                     )
                     // Drag a tab onto another to reorder.
@@ -6314,13 +6283,16 @@ impl Render for OmniPTY {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FontIncrease, _w, cx| {
-                this.for_each_pane(cx, |t, cx| t.adjust_font(Some(1.0), cx));
+                this.active_pane()
+                    .update(cx, |t, cx| t.adjust_font(Some(1.0), cx));
             }))
             .on_action(cx.listener(|this, _: &FontDecrease, _w, cx| {
-                this.for_each_pane(cx, |t, cx| t.adjust_font(Some(-1.0), cx));
+                this.active_pane()
+                    .update(cx, |t, cx| t.adjust_font(Some(-1.0), cx));
             }))
             .on_action(cx.listener(|this, _: &FontReset, _w, cx| {
-                this.for_each_pane(cx, |t, cx| t.adjust_font(None, cx));
+                this.active_pane()
+                    .update(cx, |t, cx| t.adjust_font(None, cx));
             }))
             .on_action(cx.listener(|this, _: &NewWindow, _w, cx| {
                 let cwd = this.active_pane().read(cx).cwd.clone();
@@ -6492,10 +6464,6 @@ impl Render for OmniPTY {
                 this.close_other_panes_prompt(window, cx);
             }))
             .on_action(cx.listener(|this, _: &PaneSwap, _w, cx| this.swap_active_pane(cx)))
-            .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
-                let ix = this.ws().active_tab;
-                this.open_tab_rename(ix, window, cx);
-            }))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 this.reopen_closed_tab(window, cx);
             }))
