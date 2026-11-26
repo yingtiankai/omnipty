@@ -170,13 +170,11 @@ struct WsContextMenu {
     position: gpui::Point<gpui::Pixels>,
 }
 
-/// Where the Linux ☰ menu button sits: inset from the window's top-left
-/// corner, small enough to fit inside any of the bars that can be there.
+/// Where the Linux ☰ menu button sits, inset from the window's top-left corner.
 const APP_MENU_BUTTON_LEFT: f32 = 6.0;
 const APP_MENU_BUTTON_TOP: f32 = 4.0;
 const APP_MENU_BUTTON_SIZE: f32 = 22.0;
-/// Left padding for the file tree header so it clears the ☰ button.
-pub const APP_MENU_BUTTON_CLEARANCE: f32 = APP_MENU_BUTTON_LEFT + APP_MENU_BUTTON_SIZE + 6.0;
+pub(crate) const APP_MENU_INSET_HEIGHT: f32 = APP_MENU_BUTTON_SIZE + 2.0 * APP_MENU_BUTTON_TOP;
 
 /// The Linux stand-in for the macOS menu bar: a popover under the ☰ button
 /// in the top-left corner. `open` is which top-level menu (OmniPTY, File, …)
@@ -246,7 +244,6 @@ pub struct OmniPTY {
     finder_indexing: bool,
     /// Files opened through the finder or cmd-click, newest first.
     recent_files: VecDeque<PathBuf>,
-    tab_list_override: Option<bool>,
     /// Recently closed tabs, newest first, for cmd-shift-t.
     closed_tabs: VecDeque<SavedTab>,
     /// The macOS appearance is dark. Drives `colors.follow_system`.
@@ -562,17 +559,14 @@ fn workspace_label(ix: usize, cwd: Option<&Path>, home: Option<&Path>) -> String
     format!("{} - {dir}", ix + 1)
 }
 
-fn workspace_scroll_row(
-    selected: usize,
-    active: usize,
-    expanded: Option<&Workspace>,
-    focus_workspace: bool,
-) -> usize {
-    match expanded {
-        Some(ws) if selected > active => selected + ws.tabs.len() + 1, // + New Tab row
-        Some(ws) if selected == active && !focus_workspace => selected + ws.active_tab + 1,
-        _ => selected,
-    }
+fn workspace_scroll_row(workspaces: &[Workspace], selected: usize, tab: Option<usize>) -> usize {
+    selected
+        + workspaces
+            .iter()
+            .take(selected)
+            .map(|w| w.tabs.len())
+            .sum::<usize>()
+        + tab.map_or(0, |ix| ix + 1)
 }
 
 /// Where the item at `ix` sits after the one at `from` is moved to `to`.
@@ -831,7 +825,6 @@ impl OmniPTY {
             finder_index: None,
             finder_indexing: false,
             recent_files: VecDeque::new(),
-            tab_list_override: None,
             closed_tabs: VecDeque::new(),
             dark_appearance,
             window_active: window.is_window_active(),
@@ -5072,7 +5065,6 @@ impl OmniPTY {
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
             .text_size(px(12.0))
             .text_color(if is_active { theme.foreground } else { dim })
             .when(is_active, |d| d.bg(active_bg))
@@ -5096,28 +5088,6 @@ impl OmniPTY {
                 }
             }))
             .child(div().flex_1().truncate().child(title))
-            .child(
-                div()
-                    .id(("tab-close", id))
-                    .flex_none()
-                    .text_color(dim)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            // Close the entire tab, not just its active split.
-                            if let Some((wix, tix)) = this.locate_pane(id) {
-                                if this.workspaces[wix].tabs.len() > 1 {
-                                    this.close_tab_at(wix, tix, window, cx);
-                                } else if !this.close_last_tab(wix, window, cx) {
-                                    window.remove_window();
-                                }
-                            }
-                        }),
-                    )
-                    .child("×"),
-            )
     }
 
     // --- Workspaces ---
@@ -5272,12 +5242,7 @@ impl OmniPTY {
         })
     }
 
-    fn render_workspace_panel(
-        &self,
-        window: &Window,
-        tabs_visible: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
+    fn render_workspace_panel(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let theme = &self.theme;
         let focused = self.ws_focus.is_focused(window);
         let accent = theme.ansi[4];
@@ -5363,55 +5328,12 @@ impl OmniPTY {
                     .when(w.persist, |d| {
                         // Pin: this workspace survives restarts.
                         d.child(div().flex_none().text_color(accent).child("\u{f08d}"))
-                    })
-                    .child(
-                        div()
-                            .id(("workspace-close", ix))
-                            .flex_none()
-                            .text_color(dim)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    // No y/n here: the click was aimed.
-                                    this.ws_confirm_delete = false;
-                                    this.remove_workspace_at(ix, window, cx);
-                                }),
-                            )
-                            .child("×"),
-                    ),
+                    }),
             );
-            if is_active && tabs_visible {
-                list = list
-                    .children(
-                        w.tabs
-                            .iter()
-                            .enumerate()
-                            .map(|(tix, tab)| self.render_tab_row(tab, tix == w.active_tab, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("tab-add")
-                            .flex_none()
-                            .h(px(24.0))
-                            .ml_6()
-                            .mr(px(WS_ROW_INSET))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.0))
-                            .text_color(dim)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                                    this.new_tab(window, cx);
-                                }),
-                            )
-                            .child("+ New Tab"),
-                    );
-            }
+            list =
+                list.children(w.tabs.iter().enumerate().map(|(tix, tab)| {
+                    self.render_tab_row(tab, is_active && tix == w.active_tab, cx)
+                }));
         }
 
         div()
@@ -5423,6 +5345,8 @@ impl OmniPTY {
             .track_focus(&self.ws_focus)
             .flex_1()
             .min_h_0()
+            .border_t_1()
+            .border_color(border)
             .flex()
             .flex_col()
             .text_size(px(13.0))
@@ -5467,34 +5391,6 @@ impl OmniPTY {
                     this.focus_terminal(Some(window), cx);
                 }
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_1p5()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(border)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .text_color(blend(theme.foreground, theme.background, 0.3))
-                    .child(div().flex_1().child("Workspaces"))
-                    .child(
-                        div()
-                            .id("ws-add")
-                            .px_1()
-                            .text_color(dim)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                                    this.new_workspace(window, cx);
-                                }),
-                            )
-                            .child("+"),
-                    ),
-            )
             .child(list)
             .when_some(self.ws_footer_text(cx), |d, text| {
                 d.child(
@@ -5649,8 +5545,7 @@ impl OmniPTY {
         cx.notify();
     }
 
-    /// Linux only: the ☰ button that stands in for the macOS menu bar. It
-    /// floats over the file tree header or its own inset when the drawer is hidden.
+    /// Linux only: the ☰ button that stands in for the macOS menu bar.
     fn render_app_menu_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
         let open = self.app_menu.is_some();
@@ -6157,16 +6052,6 @@ impl Render for OmniPTY {
             self.save_bounds_debounced(bounds, cx);
         }
 
-        let tabs_visible = self.tab_list_override.unwrap_or(config.tabs.enabled);
-
-        let menu_over_tree = cfg!(target_os = "linux") && self.drawer_visible;
-        if self.tree.read(cx).app_menu_clearance != menu_over_tree {
-            self.tree.update(cx, |tree, cx| {
-                tree.app_menu_clearance = menu_over_tree;
-                cx.notify();
-            });
-        }
-
         let drawer_width = self.drawer_width(window);
         let tree_split = self.tree_split();
         if self.drawer_visible {
@@ -6178,10 +6063,9 @@ impl Render for OmniPTY {
                 self.active_ws
             };
             let row = workspace_scroll_row(
+                &self.workspaces,
                 selected,
-                self.active_ws,
-                tabs_visible.then(|| self.ws()),
-                focus_workspace,
+                (!focus_workspace).then_some(self.ws().active_tab),
             );
             if self.ws_scrolled_to != Some((selected, row)) {
                 self.ws_scroll.scroll_to_item(row);
@@ -6392,11 +6276,6 @@ impl Render for OmniPTY {
             .on_action(|_: &Minimize, window, _cx| window.minimize_window())
             .on_action(|_: &Zoom, window, _cx| window.zoom_window())
             .on_action(|_: &ToggleFullscreen, window, _cx| window.toggle_fullscreen())
-            .on_action(cx.listener(|this, _: &ToggleTabBar, _w, cx| {
-                let current = this.tab_list_override.unwrap_or(this.config.tabs.enabled);
-                this.tab_list_override = Some(!current);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 let command = edit_file_command(&config::config_path(), &this.shell_program());
                 this.run_at_prompt(command, window, cx);
@@ -6499,10 +6378,7 @@ impl Render for OmniPTY {
                                             .overflow_hidden()
                                             .child(self.tree.clone()),
                                     )
-                                    .child(
-                                        self.render_workspace_panel(window, tabs_visible, cx)
-                                            .bg(background),
-                                    )
+                                    .child(self.render_workspace_panel(window, cx).bg(background))
                                     .child({
                                         // Where the drawer is, for the split drag.
                                         let bounds = self.drawer_bounds.clone();
@@ -6560,7 +6436,7 @@ impl Render for OmniPTY {
                                 d.child(
                                     div()
                                         .flex_none()
-                                        .h(px(APP_MENU_BUTTON_SIZE + 2.0 * APP_MENU_BUTTON_TOP))
+                                        .h(px(APP_MENU_INSET_HEIGHT))
                                         .bg(background),
                                 )
                             })
@@ -6610,7 +6486,7 @@ impl Render for OmniPTY {
             )
             .child(self.render_toasts(cx))
             // Linux has no menu bar: the ☰ button in the corner is the
-            // same menus as a popover. Paint it above the drawer or inset.
+            // same menus as a popover. Paint it above the reserved inset.
             .when(cfg!(target_os = "linux"), |d| {
                 d.child(self.render_app_menu_button(cx))
             })
@@ -6752,21 +6628,18 @@ mod reorder_tests {
     }
 
     #[test]
-    fn workspace_scroll_tracks_the_expanded_tabs_and_the_add_row() {
-        let ws = Workspace {
-            name: "workspace 2".into(),
+    fn workspace_scroll_counts_tabs_in_every_preceding_workspace() {
+        let workspaces = [1..3, 3..6, 6..7].map(|ids| Workspace {
+            name: String::new(),
             persist: false,
-            tabs: vec![
-                TabState::new(Node::Leaf(1), 1),
-                TabState::new(Node::Leaf(2), 2),
-            ],
-            active_tab: 1,
-        };
-        assert_eq!(workspace_scroll_row(0, 1, Some(&ws), true), 0);
-        assert_eq!(workspace_scroll_row(1, 1, Some(&ws), true), 1);
-        assert_eq!(workspace_scroll_row(1, 1, Some(&ws), false), 3);
-        assert_eq!(workspace_scroll_row(2, 1, Some(&ws), true), 5);
-        assert_eq!(workspace_scroll_row(2, 1, None, true), 2);
+            tabs: ids.map(|id| TabState::new(Node::Leaf(id), id)).collect(),
+            active_tab: 0,
+        });
+        assert_eq!(workspace_scroll_row(&workspaces, 0, None), 0);
+        assert_eq!(workspace_scroll_row(&workspaces, 1, None), 3);
+        assert_eq!(workspace_scroll_row(&workspaces, 1, Some(2)), 6);
+        assert_eq!(workspace_scroll_row(&workspaces, 2, None), 7);
+        assert_eq!(workspace_scroll_row(&workspaces, 2, Some(0)), 8);
     }
 
     #[test]

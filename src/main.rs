@@ -100,7 +100,6 @@ pub(crate) fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Toggle File Tree", ToggleDrawer),
                 MenuItem::action("Focus File Tree", FocusTree),
-                MenuItem::action("Toggle Workspace Tabs", ToggleTabBar),
                 MenuItem::separator(),
                 MenuItem::action("Increase Font Size", FontIncrease),
                 MenuItem::action("Decrease Font Size", FontDecrease),

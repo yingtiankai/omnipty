@@ -199,10 +199,10 @@ pub fn resolve(config: &KeymapConfig) -> ResolvedKeymap {
                 continue;
             }
             // A user entry replaces whatever the defaults had on that key in
-            // that context; an empty id is a plain unbind.
+            // that context; an empty id or a retired tab-bar binding is an unbind.
             entries.retain(|e| !(e.ctx == ctx && e.keys == keys && !e.user));
             let action = action.trim();
-            if action.is_empty() {
+            if action.is_empty() || action == "app::toggle_tab_bar" {
                 continue;
             }
             match registry::by_id(action) {
@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_id_unbinds_a_default() {
+    fn empty_or_retired_action_id_unbinds_a_default() {
         let (focus_tree, _) = focus_tree_keys();
         assert!(has(
             &resolve(&KeymapConfig::default()),
@@ -403,11 +403,13 @@ mod tests {
             "drawer::focus_tree",
             KeyCtx::Root
         ));
-        let r = resolve(&cfg(&[(focus_tree, "")]));
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
-        assert!(!has(&r, focus_tree, "drawer::focus_tree", KeyCtx::Root));
-        // Only that key, only that context: ctrl-w t still focuses the tree.
-        assert!(has(&r, "ctrl-w t", "drawer::focus_tree", KeyCtx::Root));
+        for action in ["", "app::toggle_tab_bar"] {
+            let r = resolve(&cfg(&[(focus_tree, action)]));
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(!has(&r, focus_tree, "drawer::focus_tree", KeyCtx::Root));
+            // Only that key, only that context: ctrl-w t still focuses the tree.
+            assert!(has(&r, "ctrl-w t", "drawer::focus_tree", KeyCtx::Root));
+        }
     }
 
     #[test]

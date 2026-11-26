@@ -29,7 +29,6 @@ omnipty_actions! {
     OpenHelp        => "app::help",              "Open Help",               "Application", ["docs"], Root;
     ReportIssue     => "app::report_issue",      "Report an Issue",         "Application", ["bug", "github"], Root;
     ShowChangelog   => "app::changelog",         "What's New",              "Application", ["changelog", "release notes"], Root;
-    ToggleTabBar    => "app::toggle_tab_bar",    "Toggle Workspace Tabs",   "Application", ["hide tabs", "show tabs"], Root;
     ShowAppMenu     => "app::menu",              "Show App Menu",           "Application", ["hamburger", "menu bar"], Root;
 
     // --- Window ---

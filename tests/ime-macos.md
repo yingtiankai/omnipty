@@ -55,7 +55,7 @@ unit tests do not exercise AppKit or the system candidate window.
   Check background workspaces and drag-reordering too; numbering follows the
   list, not the saved name. Go To, delete confirmation, and startup-command
   editor headings must use the same labels.
-- New workspace buttons and the panel's `a` key should create a workspace
+- File → New Workspace and the panel's `a` key should create a workspace
   without a name prompt. Workspace rename must be absent from the context
   menu, palette, and `r` binding. Pinned names/layouts on disk must be preserved.
 - The terminal should extend to the bottom with no reserved status-bar gap;
@@ -63,26 +63,32 @@ unit tests do not exercise AppKit or the system candidate window.
   status-bar toggle. Old `[status_bar]` settings, including `enabled = true`
   and either position, must not restore the bar or cause a config error.
   Broadcast pane borders and copy-mode labels still work.
-- Tabs should have only their titles and close buttons, with no number or
-  status dot, including while commands run/fail or background output arrives.
-  `tabs.show_numbers = true` and `false` must both load without restoring numbers.
-  Check numbered shortcuts (`cmd-1` through `cmd-9`), Ctrl+Tab, and close buttons.
-  Workspace numbers, command history, failure flashes, and desktop notifications
-  should be unchanged.
-- Only the active workspace shows its indented tabs and `+ New Tab`. With two
-  workspaces, add and drag tabs in one, then switch workspaces and back.
+- Tab rows show only titles, even while commands run/fail. There should be no
+  `+ New Tab` row, tab close button, or `Workspaces` header with a plus.
+  Check `cmd-t`, `cmd-w` (last pane closes the tab), numbered shortcuts
+  (`cmd-1` through `cmd-9`), and Ctrl+Tab. Workspace numbers, command history,
+  failure flashes, and desktop notifications should be unchanged.
+- Workspace rows have no close button. Right-click → Delete and the panel's
+  `d` key should still ask for confirmation before deleting a workspace.
+- All workspaces show their indented tabs and stay expanded when switching.
+  Click a tab in an inactive workspace to switch to it directly. Drag tabs
+  within one workspace to reorder them; drops between workspaces do nothing.
   Each workspace should retain its tab order and selection. With enough tabs
   to overflow the panel, keyboard tab switches should reveal the active tab,
   and the workspace panel's up/down keys should still reveal the selected
   workspace row.
-- `View → Toggle Workspace Tabs` and `[tabs] enabled = false` hide the tab rows
-  without closing them. Closing the drawer must not bring back the top tab
-  bar; tab shortcuts still work with the drawer hidden.
+- Old `tabs.enabled` and `tabs.show_numbers` settings must load without hiding
+  tabs or restoring numbers. There is no separate tab-visibility toggle.
+  Closing the drawer must not bring back the top tab bar; tab shortcuts
+  still work with the drawer hidden.
 - Double-clicking a tab should only select it. The File menu and command
   palette must not offer tab rename, and `ctrl-w ,` must not open a prompt.
 
 ## Drawer, command markers, and updates
 
+- The file tree should start with file entries, not the root directory name.
+  Right-click below the entries to open the root menu. With `tree.follow_cwd`
+  enabled, changing directories should still update the tree and workspace label.
 - Click the file tree and workspaces panel, then focus the terminal. No blue
   line should appear at the drawer's right edge. The neutral divider must stay
   in place; dragging it, selecting rows, and keyboard navigation must still work.

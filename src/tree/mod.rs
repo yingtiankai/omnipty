@@ -83,8 +83,7 @@ impl Render for DragLabel {
     }
 }
 
-/// A right-click menu on a tree row, or on the root: its name in the
-/// header, or the empty space under the rows.
+/// A right-click menu on a tree row, or for the root in the space below the rows.
 struct TreeContextMenu {
     ix: Option<usize>,
     position: gpui::Point<gpui::Pixels>,
@@ -125,9 +124,6 @@ enum InputMode {
 
 pub struct FileTree {
     pub root: PathBuf,
-    /// Linux: the window's ☰ menu button floats over the header's corner,
-    /// so the root name is indented to clear it when the drawer is visible.
-    pub app_menu_clearance: bool,
     nodes: HashMap<PathBuf, Node>,
     visible: Vec<VisibleRow>,
     selected: usize,
@@ -174,7 +170,6 @@ impl FileTree {
         let show_hidden = config.tree.show_hidden;
         let mut this = Self {
             root: root.clone(),
-            app_menu_clearance: false,
             nodes: HashMap::new(),
             visible: Vec::new(),
             selected: 0,
@@ -1645,12 +1640,6 @@ fn filter_rows(rows: Vec<VisibleRow>, filter: &str) -> Vec<VisibleRow> {
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let header: SharedString = self
-            .root
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.root.to_string_lossy().to_string())
-            .into();
         let drawer_bg = translucent(
             blend(theme.background, gpui::black(), 0.25),
             self.config.window.opacity,
@@ -1669,6 +1658,9 @@ impl Render for FileTree {
             .flex()
             .flex_col()
             .bg(drawer_bg)
+            .when(cfg!(target_os = "linux"), |d| {
+                d.pt(px(crate::app::APP_MENU_INSET_HEIGHT))
+            })
             .text_size(px(13.0))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::on_yank_path))
@@ -1697,25 +1689,6 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::on_root_up))
             .on_action(cx.listener(Self::on_toggle_hidden))
             .on_action(cx.listener(Self::on_refresh))
-            .child(
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_2()
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|tree, event: &gpui::MouseDownEvent, window, cx| {
-                            tree.open_context_menu(None, event, window, cx);
-                        }),
-                    )
-                    // Linux: the window's ☰ menu button floats over this
-                    // corner; the root name steps aside so they don't overlap.
-                    .when(self.app_menu_clearance, |d| {
-                        d.pl(px(crate::app::APP_MENU_BUTTON_CLEARANCE))
-                    })
-                    .text_color(blend(theme.foreground, theme.background, 0.3))
-                    .child(header),
-            )
             .child(
                 uniform_list(
                     "file-tree",

@@ -468,7 +468,7 @@ pub enum StatusBarTab {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TabsConfig {
-    /// Show tabs under the active workspace. `app::toggle_tab_bar` flips it for the session.
+    /// Legacy tab-bar visibility, parsed for compatibility but ignored.
     pub enabled: bool,
     /// Legacy setting, parsed for compatibility but no longer displayed.
     pub show_numbers: bool,
