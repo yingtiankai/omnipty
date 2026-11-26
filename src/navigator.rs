@@ -19,7 +19,7 @@ pub struct WorkspaceSnap {
 
 #[derive(Clone)]
 pub struct TabSnap {
-    /// What the tab bar shows: the user's name for it, or the automatic one.
+    /// The title shown in the workspace's tab list.
     pub title: String,
     /// Its workspace's active tab.
     pub active: bool,

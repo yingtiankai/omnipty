@@ -126,8 +126,7 @@ enum InputMode {
 pub struct FileTree {
     pub root: PathBuf,
     /// Linux: the window's ☰ menu button floats over the header's corner,
-    /// so the root name is indented to clear it. The window sets this from
-    /// its layout (`OmniPTY::app_menu_corner`).
+    /// so the root name is indented to clear it when the drawer is visible.
     pub app_menu_clearance: bool,
     nodes: HashMap<PathBuf, Node>,
     visible: Vec<VisibleRow>,

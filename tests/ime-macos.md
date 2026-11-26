@@ -66,9 +66,18 @@ unit tests do not exercise AppKit or the system candidate window.
 - Tabs should have only their titles and close buttons, with no number or
   status dot, including while commands run/fail or background output arrives.
   `tabs.show_numbers = true` and `false` must both load without restoring numbers.
-  Check numbered shortcuts (`cmd-1` through `cmd-9`), Ctrl+Tab, dragging,
-  close buttons, and the add button. Workspace numbers, command history,
-  failure flashes, and desktop notifications should be unchanged.
+  Check numbered shortcuts (`cmd-1` through `cmd-9`), Ctrl+Tab, and close buttons.
+  Workspace numbers, command history, failure flashes, and desktop notifications
+  should be unchanged.
+- Only the active workspace shows its indented tabs and `+ New Tab`. With two
+  workspaces, add and drag tabs in one, then switch workspaces and back.
+  Each workspace should retain its tab order and selection. With enough tabs
+  to overflow the panel, keyboard tab switches should reveal the active tab,
+  and the workspace panel's up/down keys should still reveal the selected
+  workspace row.
+- `View → Toggle Workspace Tabs` and `[tabs] enabled = false` hide the tab rows
+  without closing them. Closing the drawer must not bring back the top tab
+  bar; tab shortcuts still work with the drawer hidden.
 - Double-clicking a tab should only select it. The File menu and command
   palette must not offer tab rename, and `ctrl-w ,` must not open a prompt.
 

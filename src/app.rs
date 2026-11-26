@@ -63,11 +63,9 @@ impl TabState {
     }
 }
 
-/// A tab being dragged along the bar, by its index.
+/// A dragged tab, identified by a pane so reordering or switching workspaces can't retarget it.
 #[derive(Clone)]
-struct TabDrag {
-    ix: usize,
-}
+struct TabDrag(PaneId);
 
 /// A workspace being dragged up or down the panel, by its index.
 #[derive(Clone)]
@@ -177,16 +175,8 @@ struct WsContextMenu {
 const APP_MENU_BUTTON_LEFT: f32 = 6.0;
 const APP_MENU_BUTTON_TOP: f32 = 4.0;
 const APP_MENU_BUTTON_SIZE: f32 = 22.0;
-/// Left padding the bar under the ☰ button needs so its own content starts
-/// clear of it.
+/// Left padding for the file tree header so it clears the ☰ button.
 pub const APP_MENU_BUTTON_CLEARANCE: f32 = APP_MENU_BUTTON_LEFT + APP_MENU_BUTTON_SIZE + 6.0;
-
-/// Which bar the ☰ menu button floats over, so that bar can pad for it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AppMenuCorner {
-    Tree,
-    TabBar,
-}
 
 /// The Linux stand-in for the macOS menu bar: a popover under the ☰ button
 /// in the top-left corner. `open` is which top-level menu (OmniPTY, File, …)
@@ -227,11 +217,11 @@ pub struct OmniPTY {
     /// Where the drawer was last laid out, for mapping a split drag's
     /// pointer to a share of its height.
     drawer_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    /// Keeps the selected workspace row in view when the list overflows.
+    /// Keeps the selected workspace or tab in view when the list overflows.
     ws_scroll: gpui::ScrollHandle,
-    /// The row `ws_scroll` was last asked to show, so a wheel scroll away
-    /// from it sticks until the selection moves.
-    ws_scrolled_to: Option<usize>,
+    /// Workspace and list row last requested, so manual scrolling sticks
+    /// until the selection moves.
+    ws_scrolled_to: Option<(usize, usize)>,
     /// The drawer has been painted at least once. Set by its canvas.
     drawer_painted: Rc<Cell<bool>>,
     /// `window.opacity < 1` and `window.blur` as the window last had them
@@ -256,7 +246,7 @@ pub struct OmniPTY {
     finder_indexing: bool,
     /// Files opened through the finder or cmd-click, newest first.
     recent_files: VecDeque<PathBuf>,
-    tab_bar_override: Option<bool>,
+    tab_list_override: Option<bool>,
     /// Recently closed tabs, newest first, for cmd-shift-t.
     closed_tabs: VecDeque<SavedTab>,
     /// The macOS appearance is dark. Drives `colors.follow_system`.
@@ -572,6 +562,19 @@ fn workspace_label(ix: usize, cwd: Option<&Path>, home: Option<&Path>) -> String
     format!("{} - {dir}", ix + 1)
 }
 
+fn workspace_scroll_row(
+    selected: usize,
+    active: usize,
+    expanded: Option<&Workspace>,
+    focus_workspace: bool,
+) -> usize {
+    match expanded {
+        Some(ws) if selected > active => selected + ws.tabs.len() + 1, // + New Tab row
+        Some(ws) if selected == active && !focus_workspace => selected + ws.active_tab + 1,
+        _ => selected,
+    }
+}
+
 /// Where the item at `ix` sits after the one at `from` is moved to `to`.
 fn index_after_move(ix: usize, from: usize, to: usize) -> usize {
     if ix == from {
@@ -828,7 +831,7 @@ impl OmniPTY {
             finder_index: None,
             finder_indexing: false,
             recent_files: VecDeque::new(),
-            tab_bar_override: None,
+            tab_list_override: None,
             closed_tabs: VecDeque::new(),
             dark_appearance,
             window_active: window.is_window_active(),
@@ -3859,7 +3862,7 @@ impl OmniPTY {
     }
 
     /// Every workspace, tab, and pane as plain data, in the order the
-    /// drawer, tab bar, and screen show them.
+    /// drawer and screen show them.
     fn navigator_snapshot(&self, cx: &Context<Self>) -> Vec<navigator::WorkspaceSnap> {
         self.workspaces
             .iter()
@@ -5045,121 +5048,76 @@ impl OmniPTY {
         self.select_tab(ix, window, cx);
     }
 
-    fn render_tab_bar(&self, cx: &Context<Self>) -> gpui::Div {
+    fn render_tab_row(
+        &self,
+        tab: &TabState,
+        is_active: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
-        let bar_bg = translucent(
-            blend(theme.background, gpui::black(), 0.25),
-            self.config.window.opacity,
-        );
-        let active_bg = translucent(theme.background, self.config.window.opacity);
         let dim = blend(theme.foreground, theme.background, 0.45);
-        let border = blend(theme.foreground, theme.background, 0.85);
-        // No background on the bar itself: each piece along it paints its
-        // own, so the active tab is a lighter stretch of the same single
-        // layer rather than a second one on top, which would make it more
-        // solid than the rest of a translucent window.
-        let mut bar = div()
+        let mut active_bg = theme.selection_bg;
+        active_bg.a = 0.55;
+        let id = tab.active;
+        let title = self.tab_title(tab, cx);
+        let drag_title: gpui::SharedString = title.clone().into();
+        div()
+            .id(("tab", id))
             .flex_none()
-            .h(px(30.0))
+            .h(px(24.0))
+            .ml_6()
+            .mr(px(WS_ROW_INSET))
+            .px_2()
+            .rounded_md()
             .flex()
             .flex_row()
             .items_center()
-            .border_b_1()
-            .border_color(border)
-            .text_size(px(12.0));
-
-        // Linux: with the drawer hidden this bar is the top-left corner the
-        // ☰ menu button floats over; leave it room before the first tab.
-        if self.app_menu_corner() == Some(AppMenuCorner::TabBar) {
-            bar = bar.child(
+            .gap_2()
+            .text_size(px(12.0))
+            .text_color(if is_active { theme.foreground } else { dim })
+            .when(is_active, |d| d.bg(active_bg))
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    this.reveal_pane(id, window, cx);
+                }),
+            )
+            .on_drag(TabDrag(id), move |_, _, _window, cx| {
+                cx.new(|_| TabDragLabel(drag_title.clone()))
+            })
+            .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+                if let Some((from_ws, from)) = this.locate_pane(drag.0)
+                    && let Some((to_ws, to)) = this.locate_pane(id)
+                    && from_ws == to_ws
+                    && to_ws == this.active_ws
+                {
+                    this.move_tab(from, to, cx);
+                }
+            }))
+            .child(div().flex_1().truncate().child(title))
+            .child(
                 div()
+                    .id(("tab-close", id))
                     .flex_none()
-                    .h_full()
-                    .w(px(APP_MENU_BUTTON_CLEARANCE))
-                    .bg(bar_bg),
-            );
-        }
-
-        for (ix, tab) in self.ws().tabs.iter().enumerate() {
-            let is_active = ix == self.ws().active_tab;
-            let title = self.tab_title(tab, cx);
-            let close_target = tab.active;
-            let drag_title: gpui::SharedString = title.clone().into();
-            bar = bar.child(
-                div()
-                    .id(("tab", ix))
-                    .h_full()
-                    .px_3()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .border_r_1()
-                    .border_color(border)
+                    .text_color(dim)
                     .cursor_pointer()
-                    .when(is_active, |d| d.bg(active_bg).text_color(theme.foreground))
-                    .when(!is_active, |d| d.bg(bar_bg).text_color(dim))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            this.select_tab(ix, window, cx);
+                            cx.stop_propagation();
+                            // Close the entire tab, not just its active split.
+                            if let Some((wix, tix)) = this.locate_pane(id) {
+                                if this.workspaces[wix].tabs.len() > 1 {
+                                    this.close_tab_at(wix, tix, window, cx);
+                                } else if !this.close_last_tab(wix, window, cx) {
+                                    window.remove_window();
+                                }
+                            }
                         }),
                     )
-                    // Drag a tab onto another to reorder.
-                    .on_drag(TabDrag { ix }, move |_, _, _window, cx| {
-                        cx.new(|_| TabDragLabel(drag_title.clone()))
-                    })
-                    .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
-                        this.move_tab(drag.ix, ix, cx);
-                    }))
-                    .child(title)
-                    .child(
-                        div()
-                            .id(("tab-close", ix))
-                            .text_color(dim)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    // Closing a tab closes every pane in it;
-                                    // close_pane cascades from its active pane
-                                    // only when it's the last one, so close
-                                    // the whole tab explicitly.
-                                    if let Some((wix, tix)) = this.locate_pane(close_target) {
-                                        if this.workspaces[wix].tabs.len() > 1 {
-                                            this.close_tab_at(wix, tix, window, cx);
-                                        } else if !this.close_last_tab(wix, window, cx) {
-                                            window.remove_window();
-                                        }
-                                    }
-                                }),
-                            )
-                            .child("×"),
-                    ),
-            );
-        }
-
-        bar.child(
-            div()
-                .id("tab-add")
-                .px_3()
-                .h_full()
-                .flex()
-                .items_center()
-                .bg(bar_bg)
-                .text_color(dim)
-                .cursor_pointer()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                        this.new_tab(window, cx);
-                    }),
-                )
-                .child("+"),
-        )
-        // The rest of the bar.
-        .child(div().flex_1().h_full().bg(bar_bg))
+                    .child("×"),
+            )
     }
 
     // --- Workspaces ---
@@ -5314,7 +5272,12 @@ impl OmniPTY {
         })
     }
 
-    fn render_workspace_panel(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
+    fn render_workspace_panel(
+        &self,
+        window: &Window,
+        tabs_visible: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let theme = &self.theme;
         let focused = self.ws_focus.is_focused(window);
         let accent = theme.ansi[4];
@@ -5419,6 +5382,36 @@ impl OmniPTY {
                             .child("×"),
                     ),
             );
+            if is_active && tabs_visible {
+                list = list
+                    .children(
+                        w.tabs
+                            .iter()
+                            .enumerate()
+                            .map(|(tix, tab)| self.render_tab_row(tab, tix == w.active_tab, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("tab-add")
+                            .flex_none()
+                            .h(px(24.0))
+                            .ml_6()
+                            .mr(px(WS_ROW_INSET))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .text_color(dim)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                                    this.new_tab(window, cx);
+                                }),
+                            )
+                            .child("+ New Tab"),
+                    );
+            }
         }
 
         div()
@@ -5636,24 +5629,6 @@ impl OmniPTY {
             )
     }
 
-    /// Linux: which bar the ☰ menu button floats over: the drawer's header,
-    /// then the tab bar. With both hidden the button floats over the
-    /// terminal's padding. `None` on macOS, where
-    /// the real menu bar does this job.
-    fn app_menu_corner(&self) -> Option<AppMenuCorner> {
-        if !cfg!(target_os = "linux") {
-            return None;
-        }
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
-        if self.drawer_visible {
-            Some(AppMenuCorner::Tree)
-        } else if tab_bar {
-            Some(AppMenuCorner::TabBar)
-        } else {
-            None
-        }
-    }
-
     /// The keymap's binding for a menu entry, for the shortcut column.
     fn shortcut_for(&self, action: &dyn Action) -> Option<String> {
         let meta = registry::all()
@@ -5675,8 +5650,7 @@ impl OmniPTY {
     }
 
     /// Linux only: the ☰ button that stands in for the macOS menu bar. It
-    /// floats over the top-left corner, whichever bar happens to be there;
-    /// `app_menu_corner` tells that bar to pad for it.
+    /// floats over the file tree header or its own inset when the drawer is hidden.
     fn render_app_menu_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
         let open = self.app_menu.is_some();
@@ -6183,11 +6157,9 @@ impl Render for OmniPTY {
             self.save_bounds_debounced(bounds, cx);
         }
 
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
+        let tabs_visible = self.tab_list_override.unwrap_or(config.tabs.enabled);
 
-        // Linux: the drawer pads its header for the ☰ menu button only
-        // while it is the bar in the corner.
-        let menu_over_tree = self.app_menu_corner() == Some(AppMenuCorner::Tree);
+        let menu_over_tree = cfg!(target_os = "linux") && self.drawer_visible;
         if self.tree.read(cx).app_menu_clearance != menu_over_tree {
             self.tree.update(cx, |tree, cx| {
                 tree.app_menu_clearance = menu_over_tree;
@@ -6197,17 +6169,28 @@ impl Render for OmniPTY {
 
         let drawer_width = self.drawer_width(window);
         let tree_split = self.tree_split();
-        // Wherever the selection moved — keys, a click, Go To, a close —
-        // the workspaces list scrolls to it here, once per move.
-        if self.drawer_visible && self.ws_scrolled_to != Some(self.ws_selected) {
-            self.ws_scroll.scroll_to_item(self.ws_selected);
-            if self.drawer_painted.get() {
-                self.ws_scrolled_to = Some(self.ws_selected);
+        if self.drawer_visible {
+            let focus_workspace =
+                self.ws_focus.is_focused(window) || self.ws_context_menu.is_some();
+            let selected = if focus_workspace {
+                self.ws_selected
             } else {
-                // GPUI records the list's overflow at paint, after prepaint
-                // has already acted on (and, before the first paint,
-                // dropped) the request. Ask again next frame.
-                window.request_animation_frame();
+                self.active_ws
+            };
+            let row = workspace_scroll_row(
+                selected,
+                self.active_ws,
+                tabs_visible.then(|| self.ws()),
+                focus_workspace,
+            );
+            if self.ws_scrolled_to != Some((selected, row)) {
+                self.ws_scroll.scroll_to_item(row);
+                if self.drawer_painted.get() {
+                    self.ws_scrolled_to = Some((selected, row));
+                } else {
+                    // GPUI drops scroll requests made before the first paint.
+                    window.request_animation_frame();
+                }
             }
         }
         // Like the pane dividers' grab areas: not under a modal or a menu.
@@ -6410,8 +6393,8 @@ impl Render for OmniPTY {
             .on_action(|_: &Zoom, window, _cx| window.zoom_window())
             .on_action(|_: &ToggleFullscreen, window, _cx| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ToggleTabBar, _w, cx| {
-                let current = this.tab_bar_override.unwrap_or(this.config.tabs.enabled);
-                this.tab_bar_override = Some(!current);
+                let current = this.tab_list_override.unwrap_or(this.config.tabs.enabled);
+                this.tab_list_override = Some(!current);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
@@ -6516,7 +6499,10 @@ impl Render for OmniPTY {
                                             .overflow_hidden()
                                             .child(self.tree.clone()),
                                     )
-                                    .child(self.render_workspace_panel(window, cx).bg(background))
+                                    .child(
+                                        self.render_workspace_panel(window, tabs_visible, cx)
+                                            .bg(background),
+                                    )
                                     .child({
                                         // Where the drawer is, for the split drag.
                                         let bounds = self.drawer_bounds.clone();
@@ -6569,7 +6555,15 @@ impl Render for OmniPTY {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .when(tab_bar, |d| d.child(self.render_tab_bar(cx)))
+                            .when(cfg!(target_os = "linux") && !self.drawer_visible, |d| {
+                                // Keep the ☰ button off the terminal's first row.
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .h(px(APP_MENU_BUTTON_SIZE + 2.0 * APP_MENU_BUTTON_TOP))
+                                        .bg(background),
+                                )
+                            })
                             .child({
                                 // Zoomed: just that leaf, at full size. The
                                 // hidden panes aren't laid out, so their
@@ -6616,8 +6610,7 @@ impl Render for OmniPTY {
             )
             .child(self.render_toasts(cx))
             // Linux has no menu bar: the ☰ button in the corner is the
-            // same menus as a popover. Painted after the bars so it sits
-            // on top of whichever one is there.
+            // same menus as a popover. Paint it above the drawer or inset.
             .when(cfg!(target_os = "linux"), |d| {
                 d.child(self.render_app_menu_button(cx))
             })
@@ -6756,6 +6749,24 @@ mod reorder_tests {
         assert_eq!(name(&["api", "site", "notes"]), "workspace 1");
         assert_eq!(name(&["api", "workspace 1"]), "workspace 2");
         assert_eq!(name(&["workspace 1", "workspace 3"]), "workspace 2");
+    }
+
+    #[test]
+    fn workspace_scroll_tracks_the_expanded_tabs_and_the_add_row() {
+        let ws = Workspace {
+            name: "workspace 2".into(),
+            persist: false,
+            tabs: vec![
+                TabState::new(Node::Leaf(1), 1),
+                TabState::new(Node::Leaf(2), 2),
+            ],
+            active_tab: 1,
+        };
+        assert_eq!(workspace_scroll_row(0, 1, Some(&ws), true), 0);
+        assert_eq!(workspace_scroll_row(1, 1, Some(&ws), true), 1);
+        assert_eq!(workspace_scroll_row(1, 1, Some(&ws), false), 3);
+        assert_eq!(workspace_scroll_row(2, 1, Some(&ws), true), 5);
+        assert_eq!(workspace_scroll_row(2, 1, None, true), 2);
     }
 
     #[test]

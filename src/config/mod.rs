@@ -236,7 +236,7 @@ preview_in = "tab"            # tab | split — where a markdown preview opens
 # Legacy [status_bar] settings are accepted but ignored; the status bar was removed.
 
 [tabs]
-enabled      = true           # show the tab bar (View → Toggle Tab Bar flips it for the session)
+enabled      = true           # show tabs under the active workspace (View → Toggle Workspace Tabs)
 # Legacy tabs.show_numbers is accepted but ignored; tab numbers are no longer drawn.
 close_last   = "workspace"    # workspace | new_tab — closing a workspace's last tab closes the
                               # workspace, or leaves it with a fresh tab in your home directory

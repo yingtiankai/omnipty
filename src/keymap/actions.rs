@@ -29,7 +29,7 @@ omnipty_actions! {
     OpenHelp        => "app::help",              "Open Help",               "Application", ["docs"], Root;
     ReportIssue     => "app::report_issue",      "Report an Issue",         "Application", ["bug", "github"], Root;
     ShowChangelog   => "app::changelog",         "What's New",              "Application", ["changelog", "release notes"], Root;
-    ToggleTabBar    => "app::toggle_tab_bar",    "Toggle Tab Bar",          "Application", ["hide tabs", "show tabs"], Root;
+    ToggleTabBar    => "app::toggle_tab_bar",    "Toggle Workspace Tabs",   "Application", ["hide tabs", "show tabs"], Root;
     ShowAppMenu     => "app::menu",              "Show App Menu",           "Application", ["hamburger", "menu bar"], Root;
 
     // --- Window ---
@@ -44,8 +44,8 @@ omnipty_actions! {
     SelectNextTab     => "tab::next",     "Next Tab",     "Tab", [], Root;
     SelectPreviousTab => "tab::previous", "Previous Tab", "Tab", ["prev"], Root;
     ReopenClosedTab   => "tab::reopen",   "Reopen Closed Tab", "Tab", ["restore", "undo close"], Root;
-    MoveTabLeft       => "tab::move_left",  "Move Tab Left",  "Tab", ["reorder"], Root;
-    MoveTabRight      => "tab::move_right", "Move Tab Right", "Tab", ["reorder"], Root;
+    MoveTabLeft       => "tab::move_left",  "Move Tab Up",    "Tab", ["reorder"], Root;
+    MoveTabRight      => "tab::move_right", "Move Tab Down",  "Tab", ["reorder"], Root;
     SelectTab1        => "tab::select_1", "Go to Tab 1",  "Tab", [], Root;
     SelectTab2        => "tab::select_2", "Go to Tab 2",  "Tab", [], Root;
     SelectTab3        => "tab::select_3", "Go to Tab 3",  "Tab", [], Root;
