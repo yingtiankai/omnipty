@@ -8,7 +8,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, Entity,
-    Font, FontFallbacks, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    Font, FontFallbacks, FontId, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
     IntoElement, LayoutId, LineLayout, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle, Style, TextRun,
     UnderlineStyle, Window, fill, point, px, quad, relative, size,
@@ -773,6 +773,8 @@ fn layout_grid(
             text.char_indices()
                 .map(|(byte, ch)| (byte, ch.width().unwrap_or(0))),
             px(cell_width),
+            font_id,
+            &text_system,
         );
         let cursor_x = origin.x + px(cursor.point.column.0 as f32 * cell_width);
         let caret_x = line.x_for_index(pane.input.cursor_byte());
@@ -893,20 +895,28 @@ fn cell_run_quad(
 fn grid_shifts(
     cells: impl IntoIterator<Item = (usize, usize)>,
     cell_width: Pixels,
-    x_for_index: impl Fn(usize) -> Pixels,
+    glyphs: impl IntoIterator<Item = (usize, Pixels, bool)>,
 ) -> (Vec<(usize, Pixels)>, Pixels) {
+    let mut glyphs = glyphs.into_iter().peekable();
     let mut shifts = Vec::new();
     let mut column = 0;
-    let mut after_wide = false;
+    let mut after_anchor = false;
     for (byte, width) in cells {
         if width == 0 {
             continue;
         }
-        if width > 1 || after_wide {
-            shifts.push((byte, cell_width * column as f32 - x_for_index(byte)));
-        }
+        let col = column;
         column += width;
-        after_wide = width > 1;
+        while glyphs.next_if(|&(index, _, _)| index < byte).is_some() {}
+        // A ligature may span cells that have no separate glyph to anchor.
+        let Some((_, x, fallback)) = glyphs.next_if(|&(index, _, _)| index == byte) else {
+            continue;
+        };
+        let anchor = width > 1 || fallback;
+        if anchor || after_anchor {
+            shifts.push((byte, cell_width * col as f32 - x));
+        }
+        after_anchor = anchor;
     }
     (shifts, cell_width * column as f32)
 }
@@ -915,8 +925,24 @@ fn align_to_grid(
     mut line: ShapedLine,
     cells: impl IntoIterator<Item = (usize, usize)>,
     cell_width: Pixels,
+    primary: FontId,
+    text_system: &gpui::TextSystem,
 ) -> ShapedLine {
-    let (shifts, width) = grid_shifts(cells, cell_width, |byte| line.x_for_index(byte));
+    let glyphs = line.runs.iter().flat_map(|run| {
+        // A different ID can still be the primary family with another style or feature set.
+        let fallback = run.font_id != primary
+            && match (
+                text_system.get_font_for_id(primary),
+                text_system.get_font_for_id(run.font_id),
+            ) {
+                (Some(primary), Some(shaped)) => primary.family != shaped.family,
+                _ => true,
+            };
+        run.glyphs
+            .iter()
+            .map(move |glyph| (glyph.index, glyph.position.x, fallback))
+    });
+    let (shifts, width) = grid_shifts(cells, cell_width, glyphs);
     if shifts.is_empty() {
         return line;
     }
@@ -1106,8 +1132,9 @@ fn shape_row(
     if let Some(line) = pane.shape_cache.get(&key) {
         return Some(line.clone());
     }
+    let primary = text_system.resolve_font(&runs.first()?.font);
     let line = text_system.shape_line(SharedString::from(text), font_size, &runs, None);
-    let line = align_to_grid(line, cells, px(pane.size.cell_width));
+    let line = align_to_grid(line, cells, px(pane.size.cell_width), primary, text_system);
     pane.shape_cache.insert(key, line.clone());
     Some(line)
 }
@@ -1126,7 +1153,8 @@ mod tests {
             text.char_indices()
                 .map(|(byte, ch)| (byte, ch.width().unwrap())),
             cell,
-            natural_x,
+            text.char_indices()
+                .map(|(byte, _)| (byte, natural_x(byte), false)),
         );
         assert_eq!(shifts.len(), 3);
         for (character, (byte, shift)) in shifts.iter().enumerate() {
@@ -1143,15 +1171,8 @@ mod tests {
             text.char_indices()
                 .map(|(byte, ch)| (byte, ch.width().unwrap())),
             px(10.0),
-            |byte| {
-                px(match byte {
-                    1 => 10.0,
-                    4 => 24.0,
-                    5 => 34.0,
-                    8 => 48.0,
-                    _ => panic!("unexpected anchor {byte}"),
-                })
-            },
+            [(0, 0.0), (1, 10.0), (4, 24.0), (5, 34.0), (8, 48.0)]
+                .map(|(byte, x)| (byte, px(x), false)),
         );
         assert_eq!(
             shifts,
@@ -1167,20 +1188,14 @@ mod tests {
             text.char_indices()
                 .map(|(byte, ch)| (byte, ch.width().unwrap())),
             px(10.0),
-            |byte| {
-                px(match byte {
-                    2 => 20.0,
-                    5 => 34.0,
-                    _ => panic!("must not split a ligature or combining cluster at {byte}"),
-                })
-            },
+            [(0, 0.0), (2, 20.0), (5, 34.0), (7, 42.0)].map(|(byte, x)| (byte, px(x), false)),
         );
         assert_eq!(shifts, vec![(2, px(0.0)), (5, px(6.0))]);
         assert_eq!(width, px(60.0));
         let (shifts, _) = grid_shifts(
             "office".char_indices().map(|(byte, _)| (byte, 1)),
             px(10.0),
-            |_| panic!("ASCII shaping must remain untouched"),
+            [(0, 0.0), (1, 10.0), (4, 40.0), (5, 50.0)].map(|(byte, x)| (byte, px(x), false)),
         );
         assert!(shifts.is_empty());
     }
@@ -1192,16 +1207,41 @@ mod tests {
             text.char_indices()
                 .map(|(byte, ch)| (byte, ch.width().unwrap())),
             px(10.0),
-            |byte| {
-                px(match byte {
-                    1 => 10.0,
-                    5 => 24.0,
-                    _ => panic!("unexpected anchor {byte}"),
-                })
-            },
+            [(0, 0.0), (1, 10.0), (5, 24.0)].map(|(byte, x)| (byte, px(x), false)),
         );
         assert_eq!(shifts, vec![(1, px(0.0)), (5, px(6.0))]);
         assert_eq!(width, px(40.0));
+    }
+
+    #[test]
+    fn single_cell_fallback_glyphs_do_not_push_the_rest_of_the_row() {
+        let text = "fi⣿⣿\u{301}.|";
+        let shaped = [
+            (0, 0.0, false),
+            (2, 16.0, true),
+            (5, 26.0, true),
+            (8, 27.5, true),
+            (10, 36.0, false),
+            (11, 44.0, false),
+        ];
+        let (shifts, width) = grid_shifts(
+            text.char_indices()
+                .map(|(byte, ch)| (byte, ch.width().unwrap())),
+            px(8.0),
+            shaped.map(|(byte, x, fallback)| (byte, px(x), fallback)),
+        );
+        assert_eq!(shifts, [(2, px(0.0)), (5, px(-2.0)), (10, px(-4.0))]);
+        assert_eq!(width, px(48.0));
+    }
+
+    #[test]
+    fn a_fallback_ligature_reanchors_at_the_next_glyph() {
+        let (shifts, _) = grid_shifts(
+            [(0, 1), (1, 1), (2, 1)],
+            px(8.0),
+            [(0, px(0.0), true), (2, px(18.0), false)],
+        );
+        assert_eq!(shifts, [(0, px(0.0)), (2, px(-2.0))]);
     }
 
     /// A screen from a picture of it: a digit is the cell in that column

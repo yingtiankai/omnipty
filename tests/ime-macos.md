@@ -18,6 +18,9 @@ unit tests do not exercise AppKit or the system candidate window.
 - Type `阿里云` and mixed ASCII/Chinese, then move the cursor left and right.
   Text must stay aligned with the cell grid, with no growing gap before the
   cursor and no displaced duplicate character under a block cursor.
+- With Braille rendered by a fallback font, print a row of `⣿` followed by
+  `|`. On the next row print the same number of ASCII cells followed by
+  `|`. The bars should line up.
 - Enter Chinese in file create/rename/move prompts,
   startup commands, the command palette, file finder, navigator, command
   history, and file-tree filtering. Confirm searches/filters refresh.

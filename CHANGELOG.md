@@ -77,6 +77,8 @@ write for users: what changed and why it matters, not which files moved.
   Modified F1–F4 retain their modifiers without changing plain function keys.
 - Chinese and other wide terminal characters now follow the same cell grid as
   the cursor, fixing gaps after text and displaced glyphs under a block cursor.
+- Braille and other glyphs from fallback fonts no longer push later characters
+  off the terminal grid, even when the glyphs occupy only one cell.
 
 ## [0.9.4] - 2026-11-06
 
