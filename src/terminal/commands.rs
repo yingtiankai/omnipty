@@ -36,12 +36,12 @@ impl Command {
     }
 
     /// First line of the command, trimmed, for one-line UI.
+    fn first_line(&self) -> Option<&str> {
+        self.text.as_deref()?.lines().next().map(str::trim)
+    }
+
     pub fn label(&self) -> &str {
-        self.text
-            .as_deref()
-            .and_then(|t| t.lines().next())
-            .unwrap_or("command")
-            .trim()
+        self.first_line().unwrap_or("command")
     }
 }
 
@@ -94,6 +94,19 @@ impl CommandLog {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// The running command's first line, without a placeholder.
+    pub fn running_label(&self) -> Option<&str> {
+        self.entries
+            .back()
+            .filter(|cmd| Some(cmd.id) == self.running)
+            .and_then(Command::first_line)
+            .filter(|line| !line.is_empty())
+    }
+
+    pub fn stop_running(&mut self) -> bool {
+        self.running.take().is_some()
     }
 
     /// The most recent command that has finished.
@@ -259,6 +272,7 @@ mod tests {
         assert_eq!(cmd.prompt_row, Some(5));
         assert_eq!(cmd.output_rows, Some(6..40));
         assert!(!log.is_running());
+        assert_eq!(log.running_label(), None);
         assert!(log.markers_seen);
         assert_eq!(log.last_finished().map(|c| c.id), Some(id));
         // Clearing the screen keeps the entry but nothing points at rows.
@@ -283,9 +297,11 @@ mod tests {
             t,
         );
         assert!(log.is_running());
+        assert_eq!(log.running_label(), Some("vim"));
         // ctrl-c'd before D: the next prompt arrives directly.
         log.on_marker(&m(MarkerKind::PromptStart, 9), t);
         assert!(!log.is_running());
+        assert_eq!(log.running_label(), None);
         let cmd = log.entries().last().unwrap();
         assert!(cmd.finished.is_some());
         assert_eq!(cmd.exit, None);
@@ -326,10 +342,15 @@ mod tests {
         let id = log.entries().last().unwrap().id;
         log.set_text(id, "   ".into());
         assert_eq!(log.get(id).unwrap().text, None);
-        log.set_text(id, "ls -la".into());
+        assert_eq!(log.running_label(), None);
+        let text = "  ls -la  \nsecond line";
+        log.set_text(id, text.into());
         log.set_text(id, "other".into());
-        assert_eq!(log.get(id).unwrap().text.as_deref(), Some("ls -la"));
+        assert_eq!(log.get(id).unwrap().text.as_deref(), Some(text));
         assert_eq!(log.get(id).unwrap().label(), "ls -la");
+        assert_eq!(log.running_label(), Some("ls -la"));
+        assert!(log.stop_running());
+        assert_eq!(log.running_label(), None);
     }
 
     #[test]

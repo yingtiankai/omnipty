@@ -47,11 +47,11 @@ see [upgrading from Oxide](https://omnipty.com/docs/install/#from-oxide) for Hom
 
 ## What sets it apart
 
-- **A file tree that follows you.** A vim-driven drawer beside your panes that re-roots
-  when your shell `cd`s. `y` drops the selected path at the prompt, and `cmd-click` on a
-  `path:line` in output opens your editor at that line.
+- **A workspace-aware file tree.** A vim-driven drawer that follows the first tab's
+  directory in the current workspace. `y` drops the selected path at the prompt,
+  and `cmd-click` on a `path:line` in output opens your editor at that line.
 - **Workspaces instead of tmux sessions.** Sets of tabs and splits, labelled by number
-  and the active tab's directory. Tabs stay expanded under each workspace in the drawer.
+  and the first tab's directory. Tabs stay expanded under each workspace in the drawer.
   Pin a workspace and it reopens with the same layout, directories, and startup commands.
 - **tmux reflexes, no tmux.** `ctrl-w` splits, zoom, broadcast input, and a vim copy mode
   over the scrollback.

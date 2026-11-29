@@ -151,7 +151,7 @@ const CLOSED_TAB_RING: usize = 10;
 /// default; `persist` opts it into surviving restarts (layout + directories,
 /// fresh shells).
 struct Workspace {
-    /// Kept for saved-workspace compatibility; display titles follow the active cwd.
+    /// Kept for saved-workspace compatibility; display titles follow the first tab.
     name: String,
     persist: bool,
     tabs: Vec<TabState>,
@@ -161,6 +161,10 @@ struct Workspace {
 impl Workspace {
     fn active_id(&self) -> PaneId {
         self.tabs[self.active_tab].active
+    }
+
+    fn directory_pane(&self) -> PaneId {
+        self.tabs[0].active
     }
 }
 
@@ -187,6 +191,8 @@ pub struct OmniPTY {
     config: Rc<Config>,
     theme: Rc<Theme>,
     tree: gpui::Entity<FileTree>,
+    /// Manual reveals stick until the tree's source pane or its cwd changes.
+    tree_source: Option<PaneId>,
     workspaces: Vec<Workspace>,
     active_ws: usize,
     /// Cursor row in the workspaces panel (may differ from `active_ws`).
@@ -545,9 +551,16 @@ fn default_ws_name<'a>(names: impl Iterator<Item = &'a str>) -> String {
         .unwrap()
 }
 
-fn automatic_tab_title(osc_title: &str, foreground: Option<&ForegroundProcess>) -> String {
+fn automatic_tab_title(
+    osc_title: &str,
+    running_command: Option<&str>,
+    foreground: Option<&ForegroundProcess>,
+) -> String {
     if !osc_title.is_empty() {
         return osc_title.to_string();
+    }
+    if let Some(command) = running_command {
+        return command.to_string();
     }
     foreground.map_or_else(|| "shell".into(), ForegroundProcess::label)
 }
@@ -787,6 +800,7 @@ impl OmniPTY {
             config,
             theme,
             tree,
+            tree_source: None,
             workspaces: Vec::new(),
             active_ws: 0,
             ws_selected: 0,
@@ -1014,13 +1028,17 @@ impl OmniPTY {
         best.map(|(_, id)| id)
     }
 
-    /// Point the drawer at the focused pane's directory. Called whenever the
-    /// active pane changes so the tree tracks whichever split you're in.
-    fn sync_tree_to_active(&mut self, cx: &mut Context<Self>) {
+    /// Follow the first tab of the current workspace, not the selected tab.
+    fn sync_tree_to_workspace(&mut self, cx: &mut Context<Self>) {
         if !self.config.tree.follow_cwd {
+            self.tree_source = None;
             return;
         }
-        let Some(cwd) = self.active_pane().read(cx).cwd.clone() else {
+        let source = self.ws().directory_pane();
+        if self.tree_source.replace(source) == Some(source) {
+            return;
+        }
+        let Some(cwd) = self.panes.get(&source).and_then(|p| p.read(cx).cwd.clone()) else {
             return;
         };
         let tree = self.tree.clone();
@@ -1039,7 +1057,7 @@ impl OmniPTY {
                 tab.zoomed = Some(id);
             }
             window.focus(&pane.focus_handle(cx));
-            self.sync_tree_to_active(cx);
+            self.sync_tree_to_workspace(cx);
             cx.notify();
         }
     }
@@ -2246,13 +2264,12 @@ impl OmniPTY {
             // Tab titles and SSH pane accents follow the foreground process.
             TerminalEvent::ForegroundChanged => cx.notify(),
             TerminalEvent::CwdChanged(cwd) => {
-                // Background panes change directory too; only the focused one
-                // should move the tree.
-                let is_active = self
-                    .panes
-                    .get(&self.active_id())
-                    .is_some_and(|p| p.entity_id() == emitter.entity_id());
-                if is_active && self.config.tree.follow_cwd {
+                if self.config.tree.follow_cwd
+                    && self
+                        .panes
+                        .get(&self.ws().directory_pane())
+                        .is_some_and(|p| p.entity_id() == emitter.entity_id())
+                {
                     let cwd = cwd.clone();
                     self.tree.update(cx, |tree, cx| tree.set_root(cwd, cx));
                 }
@@ -4825,7 +4842,7 @@ impl OmniPTY {
 
     // --- Tabs ---
 
-    /// An explicit title wins; then OSC title; then the foreground program.
+    /// An explicit title wins; then OSC, running command, and foreground process.
     fn tab_title(&self, tab: &TabState, cx: &Context<Self>) -> String {
         if let Some(title) = &tab.title {
             return title.clone();
@@ -4834,7 +4851,11 @@ impl OmniPTY {
             return "shell".into();
         };
         let pane = pane.read(cx);
-        automatic_tab_title(&pane.title, pane.foreground.as_ref())
+        automatic_tab_title(
+            &pane.title,
+            pane.log.running_label(),
+            pane.foreground.as_ref(),
+        )
     }
 
     fn new_tab_cwd(&self, cx: &Context<Self>) -> PathBuf {
@@ -5093,7 +5114,7 @@ impl OmniPTY {
     // --- Workspaces ---
 
     fn workspace_title(&self, ix: usize, cx: &Context<Self>) -> String {
-        let id = self.workspaces[ix].active_id();
+        let id = self.workspaces[ix].directory_pane();
         let cwd = self.panes.get(&id).and_then(|p| p.read(cx).cwd.as_deref());
         workspace_label(ix, cwd, home_dir().as_deref())
     }
@@ -6010,8 +6031,8 @@ impl Render for OmniPTY {
             && self.active_id() != id
         {
             self.tab_mut().active = id;
-            self.sync_tree_to_active(cx);
         }
+        self.sync_tree_to_workspace(cx);
 
         // Root bindings still fire under an overlay (cmd-1 switches tabs and
         // focuses that tab's pane, say). An overlay that lost focus that way
@@ -6520,32 +6541,47 @@ mod title_tests {
     use super::*;
 
     #[test]
-    fn osc_titles_win_over_foreground_processes() {
+    fn osc_titles_win_over_running_commands_and_foreground_processes() {
         let foreground = ForegroundProcess {
             name: "codex".into(),
             ssh_host: None,
         };
         for title in ["中文项目", "omnipty", "build — 50%"] {
-            assert_eq!(automatic_tab_title(title, Some(&foreground)), title);
-            assert_eq!(automatic_tab_title(title, None), title);
+            assert_eq!(
+                automatic_tab_title(title, Some("codex --resume"), Some(&foreground)),
+                title
+            );
+            assert_eq!(automatic_tab_title(title, None, None), title);
         }
     }
 
     #[test]
-    fn missing_or_reset_osc_titles_fall_back_to_process_names() {
+    fn running_command_wins_over_the_foreground_process() {
+        let foreground = ForegroundProcess {
+            name: "node".into(),
+            ssh_host: None,
+        };
+        assert_eq!(
+            automatic_tab_title("", Some("npm run dev"), Some(&foreground)),
+            "npm run dev"
+        );
+    }
+
+    #[test]
+    fn without_an_osc_title_or_running_command_use_the_process_name() {
         for name in ["codex", "vim", "zsh", "bash"] {
             let foreground = ForegroundProcess {
                 name: name.into(),
                 ssh_host: None,
             };
-            assert_eq!(automatic_tab_title("", Some(&foreground)), name);
+            assert_eq!(automatic_tab_title("", None, Some(&foreground)), name);
         }
         let ssh = ForegroundProcess {
             name: "ssh".into(),
             ssh_host: Some("prod-web".into()),
         };
-        assert_eq!(automatic_tab_title("", Some(&ssh)), "ssh prod-web");
-        assert_eq!(automatic_tab_title("", None), "shell");
+        assert_eq!(automatic_tab_title("", None, Some(&ssh)), "ssh prod-web");
+        assert_eq!(automatic_tab_title("", None, None), "shell");
     }
 
     #[test]
@@ -6563,35 +6599,43 @@ mod title_tests {
     }
 
     #[test]
-    fn workspace_labels_follow_each_workspaces_active_tab_and_pane() {
+    fn workspace_directory_follows_the_first_tabs_focused_pane() {
         let mut ws = Workspace {
             name: "saved custom name".into(),
             persist: true,
             tabs: vec![
-                TabState::new(Node::Leaf(1), 1),
                 TabState::new(
-                    Node::split_even(Axis::Horizontal, vec![Node::Leaf(2), Node::Leaf(3)]),
-                    2,
+                    Node::split_even(Axis::Horizontal, vec![Node::Leaf(1), Node::Leaf(2)]),
+                    1,
                 ),
+                TabState::new(Node::Leaf(3), 3),
             ],
             active_tab: 0,
         };
         let mut paths = HashMap::from([
             (1, PathBuf::from("/a/omnipty")),
-            (2, PathBuf::from("/b/other")),
-            (3, PathBuf::from("/c/split")),
+            (2, PathBuf::from("/b/split")),
+            (3, PathBuf::from("/c/other")),
         ]);
         let label = |ws: &Workspace, ix, paths: &HashMap<PaneId, PathBuf>| {
-            workspace_label(ix, paths.get(&ws.active_id()).map(PathBuf::as_path), None)
+            let cwd = paths.get(&ws.directory_pane()).map(PathBuf::as_path);
+            workspace_label(ix, cwd, None)
         };
         assert_eq!(label(&ws, 0, &paths), "1 - omnipty");
         ws.active_tab = 1;
-        assert_eq!(label(&ws, 0, &paths), "1 - other");
-        ws.tabs[1].active = 3;
-        assert_eq!(label(&ws, 0, &paths), "1 - split");
-        paths.insert(3, PathBuf::from("/new/中文目录"));
+        assert_eq!(label(&ws, 0, &paths), "1 - omnipty");
+        paths.insert(1, PathBuf::from("/new/中文目录"));
         assert_eq!(label(&ws, 0, &paths), "1 - 中文目录");
         assert_eq!(label(&ws, 1, &paths), "2 - 中文目录");
+        ws.active_tab = 0;
+        ws.tabs[0].active = 2;
+        assert_eq!(label(&ws, 0, &paths), "1 - split");
+        ws.tabs.swap(0, 1);
+        ws.active_tab = 1;
+        assert_eq!(label(&ws, 0, &paths), "1 - other");
+        ws.tabs.remove(0);
+        ws.active_tab = 0;
+        assert_eq!(label(&ws, 0, &paths), "1 - split");
         assert_eq!(ws.name, "saved custom name");
     }
 }

@@ -568,6 +568,9 @@ impl TerminalPane {
         let term_changed = config.cursor != self.config.cursor
             || config.shell.scrollback != self.config.shell.scrollback;
         let images_changed = config.images != self.config.images;
+        if !config.commands.track {
+            self.log.stop_running();
+        }
         self.config = config;
         self.theme = theme;
         self.shape_cache.clear();
@@ -877,6 +880,7 @@ impl TerminalPane {
             self.log.markers_seen = true;
             return;
         }
+        let was_running = self.log.is_running();
         match self.log.on_marker(&marker, now) {
             Some(commands::LogEvent::Started(id)) => {
                 let known = std::mem::take(&mut self.startup_label_pending)
@@ -901,6 +905,8 @@ impl TerminalPane {
                 }
                 cx.notify();
             }
+            // A new prompt can close the running command without a finish event.
+            None if was_running && !self.log.is_running() => cx.emit(TerminalEvent::TitleChanged),
             None => {}
         }
     }
@@ -1092,6 +1098,9 @@ impl TerminalPane {
             }
             AlacEvent::Exit => {
                 self.session = None;
+                if self.log.stop_running() {
+                    cx.emit(TerminalEvent::TitleChanged);
+                }
                 cx.notify();
             }
         }

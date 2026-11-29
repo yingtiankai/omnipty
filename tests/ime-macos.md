@@ -46,15 +46,18 @@ unit tests do not exercise AppKit or the system candidate window.
 - With shell title hooks disabled, run `printf '\033]2;中文项目\007'`.
   The tab and its drag preview should show `中文项目`, even with a foreground
   program running. OSC 0 and ST-terminated titles should work too. An empty
-  title (`printf '\033]2;\007'`) should fall back to the process name, including
-  `zsh` at a prompt. Previously saved custom titles and preview titles still
-  take precedence.
-- In the first workspace, `cd ~/Desktop/omnipty`: its label should be
-  `1 - omnipty`. Change directories, switch tabs, and focus a different split;
-  the directory must follow that workspace's active tab's focused pane.
-  Check background workspaces and drag-reordering too; numbering follows the
-  list, not the saved name. Go To, delete confirmation, and startup-command
-  editor headings must use the same labels.
+  title (`printf '\033]2;\007'`) clears the override. With command tracking
+  on, run `sleep 5`: the tab should show `sleep 5` while it runs, then `zsh`
+  at the prompt. With command tracking off, the running title should be
+  `sleep`. Previously saved custom titles and preview titles still take precedence.
+- In the first workspace's first tab, `cd ~/Desktop/omnipty`: its label should
+  be `1 - omnipty` and the tree should show that directory. Switch to another
+  tab and `cd` there; neither should change. In the first tab, `cd` or focus a
+  different split; both should follow it, including cwd changes in the
+  background. Move another tab to the top or close the first one while a
+  later tab is active; both should follow the new first tab. Switch workspaces
+  and check the tree follows each workspace's first tab. Numbering follows list
+  order; Go To, delete confirmation, and startup-command headings use the same labels.
 - File → New Workspace and the panel's `a` key should create a workspace
   without a name prompt. Workspace rename must be absent from the context
   menu, palette, and `r` binding. Pinned names/layouts on disk must be preserved.
@@ -87,8 +90,9 @@ unit tests do not exercise AppKit or the system candidate window.
 ## Drawer, command markers, and updates
 
 - The file tree should start with file entries, not the root directory name.
-  Right-click below the entries to open the root menu. With `tree.follow_cwd`
-  enabled, changing directories should still update the tree and workspace label.
+  Right-click below the entries to open the root menu. Manual reveals still
+  work. With `tree.follow_cwd = false`, the tree no longer follows the first
+  tab, but the workspace label still does.
 - Click the file tree and workspaces panel, then focus the terminal. No blue
   line should appear at the drawer's right edge. The neutral divider must stay
   in place; dragging it, selecting rows, and keyboard navigation must still work.

@@ -46,13 +46,14 @@ write for users: what changed and why it matters, not which files moved.
 - Copy mode now works in full-screen programs' alternate screens too. Mouse
   clicks and scrolling stay local while copying instead of reaching the program.
   Alternate screens still have no terminal scrollback beyond their current grid.
-- Automatic tab titles prefer a program's OSC title, then its foreground
-  process name (including shells).
+- Automatic tab titles prefer a program's OSC title, then the running
+  command line when known, then the foreground process name (including shells).
 - Removed manual tab renaming, including double-click, the menu and palette
   action, and the `ctrl-w ,` shortcut. Previously saved titles are preserved.
-- Workspace labels now follow the active tab's focused pane directory, for
-  example `1 - omnipty`. Numbers follow the workspace list order. Stored names
-  and layouts are preserved, but workspace naming prompts have been removed.
+- Workspace labels use the focused pane's directory in the first tab, for
+  example `1 - omnipty`. By default, the file tree follows that same directory
+  in the current workspace. Numbers follow the list order. Stored names and
+  layouts are preserved, but workspace naming prompts have been removed.
 - Removed the status bar and its menu/palette toggle, including its background
   status polling. Old `[status_bar]` config sections still load but are ignored.
 
