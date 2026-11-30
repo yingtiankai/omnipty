@@ -75,7 +75,9 @@ unit tests do not exercise AppKit or the system candidate window.
   (`cmd-1` through `cmd-9`), and Ctrl+Tab. Workspace numbers, command history,
   failure flashes, and desktop notifications should be unchanged.
 - Workspace rows have no close button. Right-click → Delete and the panel's
-  `d` key should still ask for confirmation before deleting a workspace.
+  `d` key should ask for confirmation before deleting a workspace. Repeat
+  for a file in the tree. Enter and Escape must not delete; only `y` confirms.
+  After a mouse-opened confirmation closes, typing should reach the terminal.
 - All workspaces show their indented tabs and stay expanded when switching.
   Click a tab in an inactive workspace to switch to it directly. Drag tabs
   within one workspace to reorder them; drops between workspaces do nothing.
@@ -89,6 +91,7 @@ unit tests do not exercise AppKit or the system candidate window.
   still work with the drawer hidden.
 - Double-clicking a tab should only select it. The File menu and command
   palette must not offer tab rename, and `ctrl-w ,` must not open a prompt.
+  Hover a tab while its terminal redraws: the pointer should stay an arrow.
 
 ## Drawer, command markers, and updates
 
@@ -96,9 +99,12 @@ unit tests do not exercise AppKit or the system candidate window.
   Right-click below the entries to open the root menu. Manual reveals still
   work. With `tree.follow_cwd = false`, the tree no longer follows the first
   tab, but the workspace label still does.
-- Click the file tree and workspaces panel, then focus the terminal. No blue
-  line should appear at the drawer's right edge. The neutral divider must stay
-  in place; dragging it, selecting rows, and keyboard navigation must still work.
+- With a shell prompt open, click directories, files, blank sidebar space,
+  workspaces, and tabs, then type without clicking the terminal. The text
+  should reach the current terminal. Repeat after right-clicking or resizing
+  the drawer, and after using a keyboard shortcut to focus either panel.
+  The navigation shortcuts and explicit filter/name prompts should still work.
+  The neutral divider must stay in place with no blue focus line.
 - Run successful, failed, and long-running commands, then scroll through their
   output. No command dots should appear at the terminal's right edge. Cmd+R
   history, prompt navigation, failure flashes, and desktop notifications should

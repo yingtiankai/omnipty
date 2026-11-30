@@ -198,8 +198,6 @@ pub struct OmniPTY {
     /// Cursor row in the workspaces panel (may differ from `active_ws`).
     ws_selected: usize,
     ws_focus: FocusHandle,
-    /// The panel's footer is asking "delete? (y/n)" about the selected row.
-    ws_confirm_delete: bool,
     ws_context_menu: Option<WsContextMenu>,
     app_menu: Option<AppMenu>,
     /// The bundled icon for the About panel, decoded once per window.
@@ -339,6 +337,19 @@ struct PromptState {
 struct ConfirmState {
     message: String,
     return_focus: FocusTarget,
+    action: ConfirmAction,
+}
+
+enum ConfirmAction {
+    CloseOtherPanes,
+    DeleteWorkspace(PaneId),
+    DeleteEntry(PathBuf),
+}
+
+impl ConfirmAction {
+    fn accepts_enter(&self) -> bool {
+        matches!(self, Self::CloseOtherPanes)
+    }
 }
 
 fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
@@ -805,7 +816,6 @@ impl OmniPTY {
             active_ws: 0,
             ws_selected: 0,
             ws_focus: cx.focus_handle(),
-            ws_confirm_delete: false,
             ws_context_menu: None,
             app_menu: None,
             app_icon: std::sync::Arc::new(gpui::Image::from_bytes(
@@ -1201,6 +1211,7 @@ impl OmniPTY {
             1 => self.close_other_panes(window, cx),
             n => self.open_confirm(
                 format!("Close the other {n} panes in this tab?"),
+                ConfirmAction::CloseOtherPanes,
                 window,
                 cx,
             ),
@@ -2159,6 +2170,12 @@ impl OmniPTY {
                 self.focus_terminal(Some(window), cx);
             }
             TreeEvent::FocusTerminal => self.focus_terminal(Some(window), cx),
+            TreeEvent::ConfirmDelete(path) => self.open_confirm(
+                format!("Delete {}?", pretty_path(path, home_dir().as_deref())),
+                ConfirmAction::DeleteEntry(path.clone()),
+                window,
+                cx,
+            ),
             TreeEvent::Prompt {
                 prompt,
                 title,
@@ -2448,7 +2465,8 @@ impl OmniPTY {
             Some(Overlay::FileFinder(_)) => self.finder_confirm(FinderAction::Open, window, cx),
             Some(Overlay::Navigator(_)) => self.navigator_confirm(window, cx),
             Some(Overlay::Prompt(_)) => self.prompt_confirm(window, cx),
-            Some(Overlay::Confirm(_)) => self.confirm_run(window, cx),
+            Some(Overlay::Confirm(c)) if c.action.accepts_enter() => self.confirm_run(window, cx),
+            Some(Overlay::Confirm(_)) => self.close_overlay(window, cx),
             Some(Overlay::StartupCommand(_)) => self.startup_command_confirm(window, cx),
             Some(Overlay::StartupEditor(_)) => self.startup_editor_confirm(window, cx),
             Some(Overlay::About(_)) => self.close_overlay(window, cx),
@@ -2935,13 +2953,19 @@ impl OmniPTY {
         cx.notify();
     }
 
-    /// The only confirmable action today is close-other-panes; `confirm_run` calls it directly.
-    fn open_confirm(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_confirm(
+        &mut self,
+        message: String,
+        action: ConfirmAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_overlay_composition(window, cx);
         let return_focus = self.current_focus_target(window, cx);
         self.overlay = Some(Overlay::Confirm(ConfirmState {
             message,
             return_focus,
+            action,
         }));
         window.focus(&self.picker_focus);
         cx.notify();
@@ -3032,11 +3056,24 @@ impl OmniPTY {
     }
 
     fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.overlay, Some(Overlay::Confirm(_))) {
+        let Some(Overlay::Confirm(c)) = self
+            .overlay
+            .take_if(|overlay| matches!(overlay, Overlay::Confirm(_)))
+        else {
             return;
+        };
+        self.restore_focus(c.return_focus, window, cx);
+        match c.action {
+            ConfirmAction::CloseOtherPanes => self.close_other_panes(window, cx),
+            ConfirmAction::DeleteWorkspace(pane) => {
+                if let Some((ix, _)) = self.locate_pane(pane) {
+                    self.remove_workspace_at(ix, window, cx);
+                }
+            }
+            ConfirmAction::DeleteEntry(path) => self.tree.update(cx, |tree, cx| {
+                tree.delete_entry(path, cx);
+            }),
         }
-        self.close_overlay(window, cx);
-        self.close_other_panes(window, cx);
     }
 
     /// A one-line input for the overlay's text field.
@@ -3123,7 +3160,11 @@ impl OmniPTY {
                     .py_1()
                     .text_size(px(11.0))
                     .text_color(dim)
-                    .child("y / ⏎ confirm · n / esc cancel"),
+                    .child(if c.action.accepts_enter() {
+                        "y / ⏎ confirm · n / esc cancel"
+                    } else {
+                        "y confirm · any other key cancels"
+                    }),
             )
     }
 
@@ -3426,10 +3467,11 @@ impl OmniPTY {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
-        if let Some(Overlay::Confirm(_)) = &self.overlay {
+        if let Some(Overlay::Confirm(c)) = &self.overlay {
             match ks.key.as_str() {
                 "y" => self.confirm_run(window, cx),
                 "n" => self.close_overlay(window, cx),
+                _ if !c.action.accepts_enter() => self.close_overlay(window, cx),
                 _ => {}
             }
             cx.stop_propagation();
@@ -5089,7 +5131,8 @@ impl OmniPTY {
             .text_size(px(12.0))
             .text_color(if is_active { theme.foreground } else { dim })
             .when(is_active, |d| d.bg(active_bg))
-            .cursor_pointer()
+            // shortcut: use the default cursor on macOS until GPUI uses AppKit cursor rects.
+            .when(!cfg!(target_os = "macos"), |d| d.cursor_pointer())
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -5234,33 +5277,17 @@ impl OmniPTY {
         cx.notify();
     }
 
-    /// The panel's only footer question: "delete? (y/n)". Anything but y
-    /// cancels.
-    fn on_ws_key_down(
-        &mut self,
-        event: &gpui::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !std::mem::take(&mut self.ws_confirm_delete) {
+    fn confirm_workspace_delete(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(ix) else {
             return;
-        }
-        if event.keystroke.key == "y" {
-            let ix = self.ws_selected;
-            self.remove_workspace_at(ix, window, cx);
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    fn ws_footer_text(&self, cx: &Context<Self>) -> Option<String> {
-        self.workspaces.get(self.ws_selected)?;
-        self.ws_confirm_delete.then(|| {
-            format!(
-                "delete {}? (y/n)",
-                self.workspace_title(self.ws_selected, cx)
-            )
-        })
+        };
+        self.open_confirm(
+            format!("Delete {}?", self.workspace_title(ix, cx)),
+            // The list index can change while the confirmation is open.
+            ConfirmAction::DeleteWorkspace(ws.active_id()),
+            window,
+            cx,
+        );
     }
 
     fn render_workspace_panel(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
@@ -5358,11 +5385,7 @@ impl OmniPTY {
         }
 
         div()
-            .key_context(if self.ws_confirm_delete {
-                "WorkspacesInput"
-            } else {
-                "Workspaces"
-            })
+            .key_context("Workspaces")
             .track_focus(&self.ws_focus)
             .flex_1()
             .min_h_0()
@@ -5371,7 +5394,6 @@ impl OmniPTY {
             .flex()
             .flex_col()
             .text_size(px(13.0))
-            .on_key_down(cx.listener(Self::on_ws_key_down))
             .on_action(cx.listener(|this, _: &WsDown, _w, cx| {
                 if !this.workspaces.is_empty() {
                     this.ws_selected = (this.ws_selected + 1).min(this.workspaces.len() - 1);
@@ -5389,9 +5411,8 @@ impl OmniPTY {
             .on_action(cx.listener(|this, _: &WsAdd, window, cx| {
                 this.new_workspace(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &WsDelete, _w, cx| {
-                this.ws_confirm_delete = true;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &WsDelete, window, cx| {
+                this.confirm_workspace_delete(this.ws_selected, window, cx);
             }))
             .on_action(cx.listener(|this, _: &WsTogglePersist, _w, cx| {
                 if let Some(ws) = this.workspaces.get_mut(this.ws_selected) {
@@ -5405,26 +5426,9 @@ impl OmniPTY {
                 this.open_startup_editor(ix, window, cx);
             }))
             .on_action(cx.listener(|this, _: &WsEscape, window, cx| {
-                if this.ws_confirm_delete {
-                    this.ws_confirm_delete = false;
-                    cx.notify();
-                } else {
-                    this.focus_terminal(Some(window), cx);
-                }
+                this.focus_terminal(Some(window), cx);
             }))
             .child(list)
-            .when_some(self.ws_footer_text(cx), |d, text| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(border)
-                        .text_color(theme.ansi[3])
-                        .child(text),
-                )
-            })
     }
 
     fn render_ws_context_menu(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
@@ -5536,10 +5540,7 @@ impl OmniPTY {
                                 cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
                                     this.ws_context_menu = None;
                                     this.ws_selected = ix;
-                                    // Same y/n confirmation the keyboard flow uses.
-                                    this.ws_confirm_delete = true;
-                                    window.focus(&this.ws_focus);
-                                    cx.notify();
+                                    this.confirm_workspace_delete(ix, window, cx);
                                 }),
                             ),
                     ),
@@ -6388,6 +6389,13 @@ impl Render for OmniPTY {
                                     .flex()
                                     .flex_col()
                                     .relative()
+                                    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                        // `track_focus` is also mouse-focusable unless suppressed.
+                                        window.prevent_default();
+                                        if this.overlay.is_none() {
+                                            window.focus(&this.term_focus(cx));
+                                        }
+                                    }))
                                     // File tree above, workspaces below,
                                     // split at `tree.height` or where it
                                     // was dragged.
@@ -6490,8 +6498,9 @@ impl Render for OmniPTY {
                                 .cursor(gpui::CursorStyle::ResizeLeftRight)
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
-                                    cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
+                                    cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
+                                        window.focus(&this.term_focus(cx));
                                         if ev.click_count > 1 {
                                             // Double-click: back to `tree.width`.
                                             this.drawer_width = None;
@@ -6533,6 +6542,18 @@ impl Render for OmniPTY {
                     d.child(div().absolute().inset_0().bg(shade))
                 },
             )
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_file_or_workspace_requires_y_instead_of_enter() {
+        assert!(ConfirmAction::CloseOtherPanes.accepts_enter());
+        assert!(!ConfirmAction::DeleteWorkspace(1).accepts_enter());
+        assert!(!ConfirmAction::DeleteEntry("file".into()).accepts_enter());
     }
 }
 

@@ -79,6 +79,10 @@ write for users: what changed and why it matters, not which files moved.
   the cursor, fixing gaps after text and displaced glyphs under a block cursor.
 - Braille and other glyphs from fallback fonts no longer push later characters
   off the terminal grid, even when the glyphs occupy only one cell.
+- Clicking the sidebar keeps keyboard input in the terminal. File and
+  workspace deletion still require confirmation, and keyboard shortcuts can
+  still focus the sidebar for navigation.
+- Tab rows use the default pointer on macOS to avoid arrow/hand flicker.
 
 ## [0.9.4] - 2026-11-06
 

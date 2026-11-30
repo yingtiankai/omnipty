@@ -42,6 +42,7 @@ pub enum TreeEvent {
     /// `cd` the shell to a directory without re-rooting the tree.
     CdShell(PathBuf),
     FocusTerminal,
+    ConfirmDelete(PathBuf),
     /// A name or path is needed. The window asks for it in its prompt modal
     /// and hands the answer to `FileTree::apply_prompt`.
     Prompt {
@@ -115,13 +116,6 @@ fn drag_scroll_step(y: f32, top: f32, bottom: f32) -> f32 {
 /// and root changes refresh sooner.
 const GIT_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
-/// What the drawer's footer line is collecting, when active. Names and
-/// paths are typed in the window's prompt modal instead (`TreeEvent::Prompt`).
-enum InputMode {
-    Filter,
-    ConfirmDelete { target: PathBuf },
-}
-
 pub struct FileTree {
     pub root: PathBuf,
     nodes: HashMap<PathBuf, Node>,
@@ -134,7 +128,7 @@ pub struct FileTree {
     show_hidden: bool,
     scanning: HashSet<PathBuf>,
     watcher: Option<TreeWatcher>,
-    input: Option<InputMode>,
+    editing_filter: bool,
     filter: LineEdit,
     /// Select this path (by name) when its parent's next scan lands.
     pending_select: Option<PathBuf>,
@@ -180,7 +174,7 @@ impl FileTree {
             show_hidden,
             scanning: HashSet::new(),
             watcher: None,
-            input: None,
+            editing_filter: false,
             filter: LineEdit::default(),
             pending_select: None,
             pending_reveal: None,
@@ -785,7 +779,7 @@ impl FileTree {
     // --- Filter and file operations ---
 
     fn on_filter(&mut self, _: &TreeFilter, _w: &mut Window, cx: &mut Context<Self>) {
-        self.input = Some(InputMode::Filter);
+        self.editing_filter = true;
         cx.notify();
     }
 
@@ -950,10 +944,8 @@ impl FileTree {
         &mut self,
         ix: Option<usize>,
         event: &gpui::MouseDownEvent,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
         if let Some(ix) = ix {
             self.select(ix, cx);
         }
@@ -986,17 +978,14 @@ impl FileTree {
             && row.kind == RowKind::Entry
             && row.path != self.root
         {
-            self.input = Some(InputMode::ConfirmDelete {
-                target: row.path.clone(),
-            });
-            cx.notify();
+            cx.emit(TreeEvent::ConfirmDelete(row.path.clone()));
         }
     }
 
     /// escape is a dismiss chain: input line, then filter, then hand focus back.
     fn on_escape(&mut self, _: &TreeEscape, _w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.is_some() {
-            self.input = None;
+        if self.editing_filter {
+            self.editing_filter = false;
             cx.notify();
         } else if !self.filter.text.is_empty() {
             self.filter = LineEdit::default();
@@ -1021,37 +1010,23 @@ impl FileTree {
             cx.stop_propagation();
             return;
         }
-        if cfg!(target_os = "macos")
-            && matches!(self.input, Some(InputMode::Filter))
-            && line_edit::is_text_key(&event.keystroke)
+        if !self.editing_filter
+            || (cfg!(target_os = "macos") && line_edit::is_text_key(&event.keystroke))
         {
             return;
         }
-        let Some(mut input) = self.input.take() else {
-            return;
-        };
         let ks = &event.keystroke;
-        match &mut input {
-            InputMode::Filter => match ks.key.as_str() {
-                "escape" => {
-                    self.filter = LineEdit::default();
+        match ks.key.as_str() {
+            "escape" => {
+                self.editing_filter = false;
+                self.filter = LineEdit::default();
+                self.rebuild(cx);
+            }
+            "enter" => self.editing_filter = false,
+            "backspace" if self.filter.text.is_empty() => self.editing_filter = false,
+            _ => {
+                if self.filter.handle(ks) {
                     self.rebuild(cx);
-                }
-                "enter" => {} // keep the filter applied, leave input mode
-                // Backspace on nothing leaves input mode too.
-                "backspace" if self.filter.text.is_empty() => {}
-                _ => {
-                    if self.filter.handle(ks) {
-                        self.rebuild(cx);
-                    }
-                    self.input = Some(input);
-                }
-            },
-            InputMode::ConfirmDelete { target } => {
-                // Anything but y cancels.
-                if ks.key.as_str() == "y" {
-                    let target = target.clone();
-                    self.delete_entry(target, cx);
                 }
             }
         }
@@ -1060,7 +1035,7 @@ impl FileTree {
     }
 
     fn filter_input(&mut self) -> Option<&mut LineEdit> {
-        matches!(self.input, Some(InputMode::Filter)).then_some(&mut self.filter)
+        self.editing_filter.then_some(&mut self.filter)
     }
 
     fn filter_changed(&mut self, cx: &mut Context<Self>) {
@@ -1161,7 +1136,10 @@ impl FileTree {
     /// Move to the trash when possible (recoverable — `~/.Trash` on macOS,
     /// the XDG trash on Linux); hard-delete only as a fallback, for a volume
     /// with no trash directory.
-    fn delete_entry(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn delete_entry(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        if target == self.root {
+            return;
+        }
         let Some(parent) = target.parent().map(Path::to_path_buf) else {
             return;
         };
@@ -1182,19 +1160,16 @@ impl FileTree {
 
     /// See [`FooterText`].
     fn footer_text(&self) -> Option<FooterText> {
-        match &self.input {
-            Some(InputMode::Filter) => Some(("filter: ".into(), true, String::new())),
-            Some(InputMode::ConfirmDelete { target }) => Some((
-                format!("delete {}? (y/n)", file_name(target)),
-                false,
-                String::new(),
-            )),
-            None if !self.filter.text.is_empty() => Some((
+        if self.editing_filter {
+            Some(("filter: ".into(), true, String::new()))
+        } else if !self.filter.text.is_empty() {
+            Some((
                 format!("filter: {}", self.filter.text),
                 false,
                 "   (esc clears)".into(),
-            )),
-            None => None,
+            ))
+        } else {
+            None
         }
     }
 
@@ -1271,8 +1246,7 @@ impl FileTree {
                     .when(is_selected, |d| d.bg(selection_bg))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |tree, event: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&tree.focus_handle);
+                        cx.listener(move |tree, event: &gpui::MouseDownEvent, _w, cx| {
                             tree.select(ix, cx);
                             if event.click_count > 1 {
                                 // Directories already toggled on the first mouse-down.
@@ -1293,8 +1267,8 @@ impl FileTree {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |tree, event: &gpui::MouseDownEvent, window, cx| {
-                            tree.open_context_menu(Some(ix), event, window, cx);
+                        cx.listener(move |tree, event: &gpui::MouseDownEvent, _w, cx| {
+                            tree.open_context_menu(Some(ix), event, cx);
                         }),
                     )
                     // The whole name on hover, for when the row cut it short.
@@ -1559,8 +1533,6 @@ impl FileTree {
                                         move |tree, _: &gpui::MouseDownEvent, window, cx| {
                                             tree.context_menu = None;
                                             tree.select(ix, cx);
-                                            // Same y/n confirmation `d` asks for.
-                                            window.focus(&tree.focus_handle);
                                             tree.on_delete(&TreeDelete, window, cx);
                                         },
                                     ),
@@ -1645,9 +1617,8 @@ impl Render for FileTree {
             self.config.window.opacity,
         );
         div()
-            // Input modes switch context so bare-letter bindings don't fire
-            // and keys fall through to the raw handler.
-            .key_context(if self.input.is_some() {
+            // While editing, let bare-letter keys reach the filter.
+            .key_context(if self.editing_filter {
                 "FileTreeInput"
             } else {
                 "FileTree"
@@ -1703,8 +1674,8 @@ impl Render for FileTree {
                 // pointer takes the drop, or the right-click, first.
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|tree, event: &gpui::MouseDownEvent, window, cx| {
-                        tree.open_context_menu(None, event, window, cx);
+                    cx.listener(|tree, event: &gpui::MouseDownEvent, _w, cx| {
+                        tree.open_context_menu(None, event, cx);
                     }),
                 )
                 .on_drop(cx.listener(|tree, drag: &TreeDrag, _w, cx| {

@@ -559,8 +559,10 @@ pub fn render<V: 'static>(
             MouseButton::Left,
             cx.listener({
                 let layout = layout.clone();
+                let focus = focus.clone();
                 move |view, event: &MouseDownEvent, window, cx| {
                     if let Some(edit) = get(view) {
+                        window.focus(&focus);
                         if edit.is_composing() {
                             discard_marked_text(window, cx);
                         }
