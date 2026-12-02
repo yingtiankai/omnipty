@@ -163,6 +163,11 @@ impl Workspace {
         self.tabs[self.active_tab].active
     }
 
+    fn insert_tab_after_active(&mut self, tab: TabState) {
+        self.tabs.insert(self.active_tab + 1, tab);
+        self.active_tab += 1;
+    }
+
     fn directory_pane(&self) -> PaneId {
         self.tabs[0].active
     }
@@ -2010,13 +2015,11 @@ impl OmniPTY {
         });
         match place {
             OpenIn::Tab => {
-                let ws = self.ws_mut();
-                ws.tabs.push(TabState {
+                self.ws_mut().insert_tab_after_active(TabState {
                     title,
                     opener: Some(opener),
                     ..TabState::new(Node::Leaf(id), id)
                 });
-                ws.active_tab = ws.tabs.len() - 1;
                 self.focus_pane(id, window, cx);
             }
             OpenIn::Split => self.insert_split(id, Direction::Right, window, cx),
@@ -4913,9 +4916,8 @@ impl OmniPTY {
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.new_tab_cwd(cx);
         let id = self.create_pane(cwd, window, cx);
-        let ws = self.ws_mut();
-        ws.tabs.push(TabState::new(Node::Leaf(id), id));
-        ws.active_tab = ws.tabs.len() - 1;
+        self.ws_mut()
+            .insert_tab_after_active(TabState::new(Node::Leaf(id), id));
         self.focus_pane(id, window, cx);
         self.save_workspaces(cx);
     }
@@ -6664,6 +6666,26 @@ mod title_tests {
 #[cfg(test)]
 mod reorder_tests {
     use super::*;
+
+    #[test]
+    fn new_tabs_open_immediately_after_the_active_tab() {
+        for (active_tab, expected) in [(0, [1, 4, 2, 3]), (1, [1, 2, 4, 3]), (2, [1, 2, 3, 4])] {
+            let tabs = (1..=3)
+                .map(|id| TabState::new(Node::Leaf(id), id))
+                .collect();
+            let mut ws = Workspace {
+                name: String::new(),
+                persist: false,
+                tabs,
+                active_tab,
+            };
+            ws.insert_tab_after_active(TabState::new(Node::Leaf(4), 4));
+
+            let order: Vec<_> = ws.tabs.iter().map(|t| t.active).collect();
+            assert_eq!(order, expected);
+            assert_eq!(ws.active_id(), 4);
+        }
+    }
 
     /// Dragging a tab or workspace must leave the active one active.
     #[test]

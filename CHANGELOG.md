@@ -24,6 +24,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ### Changed
 
+- New tabs open directly below the active tab instead of at the bottom of
+  the workspace.
 - Removed the file-tree/workspaces drawer's blue focus edge. The neutral divider,
   resizing, selection, and keyboard focus still work as before.
 - Removed the command-status dots along the terminal's right edge, including
