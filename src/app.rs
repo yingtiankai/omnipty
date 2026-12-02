@@ -76,6 +76,7 @@ struct WsDrag {
 /// A workspace row's gap from the drawer's edges (`mx_2`), and its height.
 const WS_ROW_INSET: f32 = 8.0;
 const WS_ROW_HEIGHT: f32 = 26.0;
+const TAB_SPINNER_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What follows the pointer while a workspace is dragged: the row itself,
 /// lifted, kept in the panel's column so it only travels up and down.
@@ -229,6 +230,7 @@ pub struct OmniPTY {
     /// Workspace and list row last requested, so manual scrolling sticks
     /// until the selection moves.
     ws_scrolled_to: Option<(usize, usize)>,
+    tab_spinner_scheduled: bool,
     /// The drawer has been painted at least once. Set by its canvas.
     drawer_painted: Rc<Cell<bool>>,
     /// `window.opacity < 1` and `window.blur` as the window last had them
@@ -571,14 +573,23 @@ fn automatic_tab_title(
     osc_title: &str,
     running_command: Option<&str>,
     foreground: Option<&ForegroundProcess>,
-) -> String {
+) -> (String, bool) {
     if !osc_title.is_empty() {
-        return osc_title.to_string();
+        return (osc_title.to_string(), true);
     }
     if let Some(command) = running_command {
-        return command.to_string();
+        return (command.to_string(), false);
     }
-    foreground.map_or_else(|| "shell".into(), ForegroundProcess::label)
+    (
+        foreground.map_or_else(|| "shell".into(), ForegroundProcess::label),
+        false,
+    )
+}
+
+fn tab_spinner_frame(elapsed: Duration) -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let step = elapsed.as_millis() / TAB_SPINNER_INTERVAL.as_millis();
+    FRAMES[(step % FRAMES.len() as u128) as usize]
 }
 
 fn workspace_label(ix: usize, cwd: Option<&Path>, home: Option<&Path>) -> String {
@@ -838,6 +849,7 @@ impl OmniPTY {
             drawer_bounds: Rc::default(),
             ws_scroll: gpui::ScrollHandle::new(),
             ws_scrolled_to: None,
+            tab_spinner_scheduled: false,
             drawer_painted: Rc::default(),
             translucency: None,
             toasts: Vec::new(),
@@ -3930,7 +3942,7 @@ impl OmniPTY {
                     .iter()
                     .enumerate()
                     .map(|(tix, tab)| navigator::TabSnap {
-                        title: self.tab_title(tab, cx),
+                        title: self.tab_title(tab, cx).0,
                         active: tix == ws.active_tab,
                         panes: tab
                             .layout
@@ -4887,13 +4899,13 @@ impl OmniPTY {
 
     // --- Tabs ---
 
-    /// An explicit title wins; then OSC, running command, and foreground process.
-    fn tab_title(&self, tab: &TabState, cx: &Context<Self>) -> String {
+    /// The display title and whether it came from OSC.
+    fn tab_title(&self, tab: &TabState, cx: &Context<Self>) -> (String, bool) {
         if let Some(title) = &tab.title {
-            return title.clone();
+            return (title.clone(), false);
         }
         let Some(pane) = self.panes.get(&tab.active) else {
-            return "shell".into();
+            return ("shell".into(), false);
         };
         let pane = pane.read(cx);
         automatic_tab_title(
@@ -5108,16 +5120,16 @@ impl OmniPTY {
 
     fn render_tab_row(
         &self,
-        tab: &TabState,
+        id: PaneId,
         is_active: bool,
+        title: String,
+        spinner: Option<&'static str>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
         let dim = blend(theme.foreground, theme.background, 0.45);
         let mut active_bg = theme.selection_bg;
         active_bg.a = 0.55;
-        let id = tab.active;
-        let title = self.tab_title(tab, cx);
         let drag_title: gpui::SharedString = title.clone().into();
         div()
             .id(("tab", id))
@@ -5153,6 +5165,9 @@ impl OmniPTY {
                     this.move_tab(from, to, cx);
                 }
             }))
+            .when_some(spinner, |row, glyph| {
+                row.child(div().flex_none().w(px(12.0)).mr_1().child(glyph))
+            })
             .child(div().flex_1().truncate().child(title))
     }
 
@@ -5292,12 +5307,14 @@ impl OmniPTY {
         );
     }
 
-    fn render_workspace_panel(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
+    fn render_workspace_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let theme = &self.theme;
         let focused = self.ws_focus.is_focused(window);
         let accent = theme.ansi[4];
         let dim = blend(theme.foreground, theme.background, 0.45);
         let border = blend(theme.foreground, theme.background, 0.85);
+        let frame = tab_spinner_frame(self.opened_at.elapsed());
+        let mut spinning = false;
 
         let mut list = div()
             .id("ws-list")
@@ -5380,10 +5397,38 @@ impl OmniPTY {
                         d.child(div().flex_none().text_color(accent).child("\u{f08d}"))
                     }),
             );
-            list =
-                list.children(w.tabs.iter().enumerate().map(|(tix, tab)| {
-                    self.render_tab_row(tab, is_active && tix == w.active_tab, cx)
-                }));
+            list = list.children(w.tabs.iter().enumerate().map(|(tix, tab)| {
+                let (title, from_osc) = self.tab_title(tab, cx);
+                let animate = !from_osc
+                    && tab.layout.leaves().into_iter().any(|id| {
+                        self.panes
+                            .get(&id)
+                            .is_some_and(|pane| pane.read(cx).command_running())
+                    });
+                spinning |= animate;
+                self.render_tab_row(
+                    tab.active,
+                    is_active && tix == w.active_tab,
+                    title,
+                    animate.then_some(frame),
+                    cx,
+                )
+            }));
+        }
+
+        // One repaint timer for all running tabs, armed only while the drawer is rendered.
+        if spinning && !self.tab_spinner_scheduled {
+            self.tab_spinner_scheduled = true;
+            let timer = cx.background_executor().timer(TAB_SPINNER_INTERVAL);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |this, cx| {
+                    this.tab_spinner_scheduled = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
 
         div()
@@ -6564,17 +6609,26 @@ mod title_tests {
     use super::*;
 
     #[test]
+    fn tab_spinner_steps_at_its_repaint_interval_and_loops() {
+        let first = tab_spinner_frame(Duration::ZERO);
+        assert_eq!(tab_spinner_frame(TAB_SPINNER_INTERVAL / 2), first);
+        assert_ne!(tab_spinner_frame(TAB_SPINNER_INTERVAL), first);
+        assert_eq!(tab_spinner_frame(TAB_SPINNER_INTERVAL * 10), first);
+    }
+
+    #[test]
     fn osc_titles_win_over_running_commands_and_foreground_processes() {
         let foreground = ForegroundProcess {
             name: "codex".into(),
             ssh_host: None,
         };
-        for title in ["中文项目", "omnipty", "build — 50%"] {
+        for title in ["中文项目", "omnipty", "⠋ build — 50%"] {
+            let expected = (title.to_string(), true);
             assert_eq!(
                 automatic_tab_title(title, Some("codex --resume"), Some(&foreground)),
-                title
+                expected
             );
-            assert_eq!(automatic_tab_title(title, None, None), title);
+            assert_eq!(automatic_tab_title(title, None, None), expected);
         }
     }
 
@@ -6586,7 +6640,7 @@ mod title_tests {
         };
         assert_eq!(
             automatic_tab_title("", Some("npm run dev"), Some(&foreground)),
-            "npm run dev"
+            ("npm run dev".to_string(), false)
         );
     }
 
@@ -6597,14 +6651,23 @@ mod title_tests {
                 name: name.into(),
                 ssh_host: None,
             };
-            assert_eq!(automatic_tab_title("", None, Some(&foreground)), name);
+            assert_eq!(
+                automatic_tab_title("", None, Some(&foreground)),
+                (name.to_string(), false)
+            );
         }
         let ssh = ForegroundProcess {
             name: "ssh".into(),
             ssh_host: Some("prod-web".into()),
         };
-        assert_eq!(automatic_tab_title("", None, Some(&ssh)), "ssh prod-web");
-        assert_eq!(automatic_tab_title("", None, None), "shell");
+        assert_eq!(
+            automatic_tab_title("", None, Some(&ssh)),
+            ("ssh prod-web".to_string(), false)
+        );
+        assert_eq!(
+            automatic_tab_title("", None, None),
+            ("shell".to_string(), false)
+        );
     }
 
     #[test]

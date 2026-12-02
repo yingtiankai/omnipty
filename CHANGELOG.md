@@ -13,6 +13,9 @@ write for users: what changed and why it matters, not which files moved.
 
 ### Added
 
+- Tab titles show a small spinner while a command is running in any of the
+  tab's panes, unless the title comes from OSC. Program-supplied OSC titles
+  are shown as-is.
 - Vi normal and visual modes now support Ctrl+Y / Ctrl+E to scroll up / down
   one line, including count prefixes such as `3` then Ctrl+E. The vi cursor
   stays on the same text until it reaches the viewport edge; active visual

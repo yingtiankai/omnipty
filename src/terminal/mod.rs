@@ -1257,6 +1257,19 @@ impl TerminalPane {
         self.foreground.as_ref().and_then(|f| f.ssh_host.as_deref())
     }
 
+    pub fn command_running(&self) -> bool {
+        if self.session.is_none() || self.child_exited.is_some() {
+            return false;
+        }
+        self.command.is_some()
+            || if self.config.commands.track && self.log.markers_seen {
+                // Prompt markers settle the state without waiting for the foreground poll.
+                self.log.is_running()
+            } else {
+                self.foreground.as_ref().is_some_and(|f| !f.is_shell())
+            }
+    }
+
     /// Something other than the shell has the terminal (an editor, a build),
     /// so a command sent here wouldn't reach a prompt. Asked of the PTY
     /// directly: the polled `foreground` can be a moment behind.

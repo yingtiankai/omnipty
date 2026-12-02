@@ -69,8 +69,14 @@ unit tests do not exercise AppKit or the system candidate window.
   status-bar toggle. Old `[status_bar]` settings, including `enabled = true`
   and either position, must not restore the bar or cause a config error.
   Broadcast pane borders and copy-mode labels still work.
-- Tab rows show only titles, even while commands run/fail. There should be no
-  `+ New Tab` row, tab close button, or `Workspaces` header with a plus.
+- Run `sleep 5`: the spinner to the left of the tab title should animate even
+  without terminal output, then disappear on completion. Repeat with Ctrl-C.
+  In a split, switch away from the running pane: the tab should keep spinning
+  until that pane returns to the prompt. Idle titles have no indicator.
+  Run `printf '\033]2;⠋ build\007'; sleep 2; printf '\033]2;\007'; sleep 5`:
+  the OSC title should show only its own symbol, and the tab spinner should
+  resume when the title clears while the command is still running.
+- There should be no `+ New Tab` row, tab close button, or `Workspaces` header with a plus.
   Check `cmd-t`, `cmd-w` (last pane closes the tab), numbered shortcuts
   (`cmd-1` through `cmd-9`), and Ctrl+Tab. Workspace numbers, command history,
   failure flashes, and desktop notifications should be unchanged.
